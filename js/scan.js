@@ -31,7 +31,7 @@ export class RoomScan {
     const { sys } = this;
     if (this.stage !== 'off' || sys.arena) return;
     if (!sys.state.camera) return sys.toast('Câmera necessária', 'O escaneamento usa a câmera traseira. Libere o acesso e recarregue.', 'camera');
-    if (!sys.gyro.active) return sys.toast('Sensor necessário', 'O escaneamento usa o sensor de movimento do iPhone, que não está ativo.', 'gyro');
+    if (!sys.gyro.active) return sys.toast('Sensor necessário', 'O escaneamento usa o sensor de movimento do celular, que não está ativo.', 'gyro');
     sys.setTheater(null); this.#intro();
   }
   #sheet(card) { this.sheet?.remove(); this.sheet = null; if (card) { this.sheet = h('div', { class: 'sheet' }, card); document.getElementById('sheets').append(this.sheet); } }
@@ -45,10 +45,10 @@ export class RoomScan {
       old ? h('p', { class: 'scan-old', html: icon('check') }, h('span', { text: `Sala salva: ${this.#describe(old)}` })) : null,
       h('div', { class: 'scan-tips' }, tip('1', 'Chão', 'Mostre um pedaço livre do chão e dê um passo para o lado.'), tip('2', 'Volta', 'Gire devagar e mostre paredes, cantos e móveis.'), tip('3', 'Passeio', 'Ande por todo o espaço que você vai usar.')),
       h('div', { class: 'scan-mode' }, pick, about),
-      h('div', { class: 'scan-height' }, h('div', {}, h('b', { text: 'Altura do iPhone até o chão' }), h('small', { text: 'É ela que deixa tudo em tamanho real. Meça como você vai segurar.' })), h('div', { class: 'stepper' }, iconButton('minus', 'Diminuir', () => step(-.05)), out, iconButton('plus', 'Aumentar', () => step(.05)))),
+      h('div', { class: 'scan-height' }, h('div', {}, h('b', { text: 'Altura do celular até o chão' }), h('small', { text: 'É ela que deixa tudo em tamanho real. Meça como você vai segurar.' })), h('div', { class: 'stepper' }, iconButton('minus', 'Diminuir', () => step(-.05)), out, iconButton('plus', 'Aumentar', () => step(.05)))),
       h('button', { class: 'btn primary big', text: old ? 'Escanear de novo' : 'Começar', on: { click: () => this.start() } }),
       old ? h('div', { class: 'sheet-row' }, h('button', { class: 'btn', html: icon('eye'), on: { click: () => this.preview() } }, 'Ver a sala'), h('button', { class: 'btn danger', html: icon('trash'), on: { click: () => { space.erase(); this.#sheet(null); sys.toast('Sala apagada', 'Os objetos deixam de respeitar as paredes.', 'trash'); } } }, 'Apagar')) : null,
-      h('p', { class: 'scan-note', text: memo.get('hz.depth') ? 'As imagens são processadas só neste iPhone.' : 'Na primeira vez, baixa cerca de 30 MB. As imagens são processadas só neste iPhone.' })));
+      h('p', { class: 'scan-note', text: memo.get('hz.depth') ? 'As imagens são processadas só neste celular.' : 'Na primeira vez, baixa cerca de 30 MB. As imagens são processadas só neste celular.' })));
   }
   #describe(r) {
     const s = this.#size(r), n = r.walls.length;
@@ -273,7 +273,7 @@ export class RoomScan {
     if (L.n < (known ? 26 : 13) || !was || Math.abs(was - L.k) > .008 || this.lensDone) return; const e = L.k; this.lensDone = true; memo.set('hz.lens2', e.toFixed(3));
     if (Math.abs(e - 1) < (known ? .03 : .012)) return;
     const fov = 2 * Math.atan(Math.tan(this.sys.settings.cameraFov * D2R / 2) / e) / D2R; this.sys.set('cameraFov', Math.round(clamp(fov, 45, 95) * 10) / 10);
-    this.sys.toast('Câmera calibrada', 'Medi a lente do seu iPhone: é isso que segura a sala no lugar quando você vira. Vamos recomeçar com a medida certa.', 'camera', { ms: 6000 }); this.start();
+    this.sys.toast('Câmera calibrada', 'Medi a lente do seu celular: é isso que segura a sala no lugar quando você vira. Vamos recomeçar com a medida certa.', 'camera', { ms: 6000 }); this.start();
   }
 
   /* ---- resultado ---- */

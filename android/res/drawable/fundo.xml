@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O desenho ocupa 90 dos 108 dp: assim o recorte de cada celular não corta o planeta. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/noite" />
+    <item android:left="9dp" android:top="9dp" android:right="9dp" android:bottom="9dp"><bitmap android:src="@drawable/planeta" android:gravity="fill" android:filter="true" /></item>
+</layer-list>

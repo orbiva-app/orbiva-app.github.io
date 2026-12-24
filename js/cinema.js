@@ -53,7 +53,7 @@ export class Cinema {
     document.body.classList.add('cinema'); this.#room();
     sys.sound.hold(true); this.app.cinema(true);
     this.lock(true); this.#colors(); if (sys.box.on) { this.unlock(); this.app.controls(false); return; }      // no óculos não há dedo na tela: as mãos e o olhar já entram liberados
-    this.say(sys.view.portrait && !this.rot ? 'Vire o iPhone de lado para ver maior' : 'Bom filme!', 4200, false, 'Um dedo move a tela, dois mudam o tamanho');
+    this.say(sys.view.portrait && !this.rot ? 'Vire o celular de lado para ver maior' : 'Bom filme!', 4200, false, 'Um dedo move a tela, dois mudam o tamanho');
   }
   exit() {
     const { sys, win } = this; if (!win) return; const { wm, gyro } = sys;
@@ -163,7 +163,7 @@ export class Cinema {
     else if (where === 'ceiling') { this.anchor.setFromEuler(this._e.set(1.36, flat, 0)); }
     else { const u = this._u.set(1, 0, 0).applyQuaternion(sys.camera.quaternion); this.turn = u.y > 0 ? 1 : 3; this.anchor.setFromEuler(this._e.set(clamp(Math.asin(dir.y), -.9, .9), flat, 0)).multiply(this._b.setFromAxisAngle(Z, this.turn * HALF)); }
     this.awayT = -9; this.#refit();                             // dá tempo de a pessoa se deitar antes de a tela vir atrás
-    this.say({ front: 'Tela na sua frente', ceiling: 'Tela no teto', side: 'Tela deitada' }[where], 4200, false, { front: '', ceiling: 'Deite e aponte o iPhone para cima', side: 'Deite de lado. Se ficou ao contrário, toque em Girar' }[where]);
+    this.say({ front: 'Tela na sua frente', ceiling: 'Tela no teto', side: 'Tela deitada' }[where], 4200, false, { front: '', ceiling: 'Deite e aponte o celular para cima', side: 'Deite de lado. Se ficou ao contrário, toque em Girar' }[where]);
   }
   /** A tela fica presa ao olhar até o próximo toque. */
   carry() { this.moving = true; this.calm = -1.2; this.#hideSheet(); this.say('Olhe para onde quer a tela', 9000, false, this.sys.box.on ? 'Pince, ou pare a cabeça, para soltar' : 'Toque para soltar'); }

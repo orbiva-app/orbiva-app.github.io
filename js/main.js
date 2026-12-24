@@ -1,5 +1,5 @@
 /**
- * main.js: inicialização no iOS, estado global e loop principal.
+ * main.js: inicialização no iPhone e no Android, estado global e loop principal.
  *
  * Camadas, do fundo para a frente:
  *   vídeo da câmera → WebGL do mundo → escurecimento → CSS3D (janelas) → WebGL das mãos → HUD 2D
@@ -16,6 +16,7 @@ import { WindowManager, InteractionManager, SpatialPanel, PX, h, icon } from './
 import { art } from './app-icons.js';
 import { Gate } from './gate.js';
 import { Install } from './install.js';
+import { ANDROID, APP, TIPS, goFull, on as heard, send } from './device.js';
 import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
 import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
@@ -450,8 +451,9 @@ class HorizonSystem {
       const gyro = GyroscopeController.requestPermission();
       const camera = this.openCamera();
       const audio = this.sound.unlock();
-      this.#enter(gyro, camera, audio);
+      goFull(); this.#enter(gyro, camera, audio);
     });
+    heard('back', () => this.back());
     window.__horizonReady = true;
   }
 
@@ -473,6 +475,23 @@ class HorizonSystem {
     if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
     if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
   }
+  /**
+   * Voltar do Android, no app: fecha o que estiver por cima, uma coisa de cada vez. Num jogo, pausa e depois sai. Sem nada aberto, o segundo toque sai.
+   */
+  back() {
+    const card = $('sheets').lastElementChild, scan = document.querySelector('#scan-hud:not([hidden]) > .icon-btn'), top = this.wm.visible.find(w => !w.mini);
+    if (document.body.classList.contains('booting')) { if (this.install.el) this.install.close(); else send('exit'); }
+    else if (this.box.on) this.box.exit();
+    else if (this.arena) this.arena.state === 'playing' ? this.arena.pause() : this.arena.exit();
+    else if (card) (card.querySelector('[aria-label^="Fechar"]') || [...card.querySelectorAll('button')].find(b => /^(cancelar|agora não|fechar|voltar|entendi)/i.test(b.textContent.trim())))?.click();
+    else if (scan) scan.click();
+    else if (this.tour.active) this.tour.finish();
+    else if (this.state.theater) this.setTheater(null);
+    else if (this.keyboard.isOpen) this.keyboard.close();
+    else if (top) top.close();
+    else if (performance.now() - (this.backT ?? -1e9) < 2500) send('exit');
+    else { this.backT = performance.now(); this.hint('Volte de novo para sair do Orbiva.', 2400); }
+  }
   /** No clarão da entrada, a cena da porta dá lugar ao mundo. */
   #open() {
     this.sound.setAmbience(this.settings.ambience); this.sound.setRain(this.settings.rain);
@@ -481,11 +500,13 @@ class HorizonSystem {
     $('hud').hidden = false; document.body.classList.remove('booting');
     this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
     navigator.wakeLock?.request('screen').then(w => { this.wake = w; }, () => {});
+    // As perguntas de permissão do Chrome podem tirar a página da tela cheia: o primeiro toque depois delas a devolve.
+    if (ANDROID && !APP && !document.fullscreenElement) addEventListener('click', () => goFull(), { once: true, capture: true });
   }
 
   #cameraError(e) {
-    if (!isSecureContext) return 'O iOS só libera a câmera em https://.';
-    if (e?.name === 'NotAllowedError') return 'Permita a câmera em Ajustes › Apps › Safari › Câmera e recarregue.';
+    if (!isSecureContext) return 'O navegador só libera a câmera em https://.';
+    if (e?.name === 'NotAllowedError') return TIPS.camera;
     if (e?.name === 'NotFoundError' || e?.message === 'frontal') return 'Nenhuma câmera traseira foi encontrada.';
     if (e?.name === 'NotReadableError') return 'Outro app está usando a câmera. Feche-o e recarregue.';
     return 'O passthrough e as mãos ficam desligados. O toque na tela continua funcionando.';
@@ -493,7 +514,7 @@ class HorizonSystem {
 
   async openCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('sem getUserMedia');
-    const base = VIDEO;
+    const base = ANDROID ? { ...VIDEO, zoom: true } : VIDEO;             // o Chrome só mostra o zoom da câmera, e com ele a lente 0,5×, a quem pede
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { exact: 'environment' }, ...base } }); }
     catch (err) {
@@ -522,14 +543,16 @@ class HorizonSystem {
   async #widen() {
     if (this.noWide) return false; const { track } = this, z = track?.getCapabilities?.().zoom;
     // Câmera dupla ou tripla: a mesma ligação chega a 0,5×, sem abrir outra.
-    if (z?.min <= .62) { try { await track.applyConstraints({ ...VIDEO, zoom: z.min, advanced: [{ zoom: z.min }] }); if ((track.getSettings().zoom ?? 1) <= .62) { this.wide = 'zoom'; return true; } } catch { /* tenta a lente separada */ } }
+    if (z?.min <= .62) { try { await track.applyConstraints(this.#zoom(z.min)); if ((track.getSettings().zoom ?? 1) <= .62) { this.wide = 'zoom'; return true; } } catch { /* tenta a lente separada */ } }
     const all = await navigator.mediaDevices.enumerateDevices(), d = all.find(d => d.kind === 'videoinput' && /ultra/i.test(d.label) && !/front|selfie/i.test(d.label));
     if (!d) { this.noWide = true; return false; }
     try { await this.#attach(await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: d.deviceId }, ...VIDEO } })); this.wide = 'lens'; return true; }
     catch (e) { this.noWide = true; throw e; }
   }
+  /** O Chrome recusa zoom e tamanho no mesmo pedido; o Safari esquece o tamanho se ele não vier junto. */
+  #zoom(k) { return ANDROID ? { advanced: [{ zoom: k }] } : { ...VIDEO, zoom: k, advanced: [{ zoom: k }] }; }
   async #narrow() {
-    if (this.wide === 'zoom') { await this.track.applyConstraints({ ...VIDEO, zoom: 1, advanced: [{ zoom: 1 }] }).catch(() => {}); if ((this.track.getSettings().zoom ?? 1) > .9) { this.wide = ''; return true; } }
+    if (this.wide === 'zoom') { await this.track.applyConstraints(this.#zoom(1)).catch(() => {}); if ((this.track.getSettings().zoom ?? 1) > .9) { this.wide = ''; return true; } }
     await this.openCamera(); return true;
   }
   /** A lente mudou: o que depende do ângulo dela se ajusta, e as mãos recomeçam. */
@@ -556,7 +579,7 @@ class HorizonSystem {
       await this.hands.start({ preferred: this.settings.engine, onProgress: k => { st.k = k; t.progress(k); if (k >= 1) t.text('Preparando o detector…'); } });
       t.close();
       st.ready = this.hands.engine.mode !== 'off';
-      if (st.ready) this.toast('Mãos prontas', 'Coloque a mão atrás do iPhone, à vista da câmera.', 'hand');
+      if (st.ready) this.toast('Mãos prontas', 'Coloque a mão atrás do celular, à vista da câmera.', 'hand');
     } catch (err) {
       console.error('[mãos]', err); t.close(); st.failed = true;
       this.toast('Mãos indisponíveis', 'Não foi possível carregar o rastreamento. Use o toque na tela.', 'warn', { ms: 8000 });
@@ -768,7 +791,7 @@ class HorizonSystem {
   turnPanels(d) { this.wm.turn(d); for (const p of [this.dock?.panel, this.keyboard?.panel]) if (p) { p.goal.yaw += d; p.now.yaw += d; } if (this.dock) this.dock.yaw = (this.dock.yaw ?? 0) + d; }
   /** Dentro do óculos ninguém alcança a tela: as frases que falam do dedo nela saem dos avisos e das dicas. */
   words(t) {
-    if (!this.box.on || !t) return t; const all = t.match(/[^.!?]+[.!?]*\s*/g) || [t], fit = all.filter(s => !/(com o|o|um|dois) dedos? (na tela|também|toca|move)|com o dedo|toque na tela|risque a tela|tela do iPhone|iPhone apoiado/i.test(s));
+    if (!this.box.on || !t) return t; const all = t.match(/[^.!?]+[.!?]*\s*/g) || [t], fit = all.filter(s => !/(com o|o|um|dois) dedos? (na tela|também|toca|move)|com o dedo|toque na tela|risque a tela|tela do celular|celular apoiado/i.test(s));
     return fit.length ? fit.join('').trim() : t;
   }
   hint(text, ms = 4000) {
@@ -849,5 +872,5 @@ try {
   system.boot();
 } catch (err) {
   console.error(err);
-  window.__bootWarn?.('Este navegador não abriu o sistema', 'É preciso WebGL 2 e Safari 16.4 ou mais novo. Atualize o iOS e tente de novo.');
+  window.__bootWarn?.('Este navegador não abriu o sistema', TIPS.old);
 }

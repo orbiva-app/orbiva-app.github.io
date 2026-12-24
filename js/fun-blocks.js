@@ -18,7 +18,7 @@ function atlas() {
 }
 
 export class Blocks extends Play {
-  constructor(sys) { super(sys, { id: 'blocks', title: 'Blocos', icon: 'cube', color: 'g-green', plain: true, verb: 'Construir', tips: [['Pôr', 'Mire num bloco ou no chão e pince. Segure e arraste para pôr vários.'], ['Quebrar', 'Escolha Quebrar embaixo. Na dinamite, isso acende o pavio.'], ['Salvo', 'A construção fica guardada neste iPhone, uma para cada tamanho.']] }); this.big = store.get('blocks.big', false); this.kind = 1; this.mode = 'put'; }
+  constructor(sys) { super(sys, { id: 'blocks', title: 'Blocos', icon: 'cube', color: 'g-green', plain: true, verb: 'Construir', tips: [['Pôr', 'Mire num bloco ou no chão e pince. Segure e arraste para pôr vários.'], ['Quebrar', 'Escolha Quebrar embaixo. Na dinamite, isso acende o pavio.'], ['Salvo', 'A construção fica guardada neste celular, uma para cada tamanho.']] }); this.big = store.get('blocks.big', false); this.kind = 1; this.mode = 'put'; }
   options() { return [segmented([['0', 'Brinquedo'], ['1', 'Tamanho real']], this.big ? '1' : '0', v => { this.big = v === '1'; store.set('blocks.big', this.big); })]; }
   extras() {
     this.t1 = this.bar([['put', 'plus', 'Pôr'], ['break', 'minus', 'Quebrar'], ['undo', 'undo', 'Voltar'], ['house', 'home', 'Casa'], ['tree', 'tree', 'Árvore'], ['here', 'move', 'Trazer'], ['wipe', 'trash', 'Limpar']], this.mode, id => {

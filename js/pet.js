@@ -37,7 +37,7 @@ export class Pet {
   async #arrive() {
     const { space } = this.sys; this.group.visible = false; await space.settled(); if (!this.group) return;
     const p = this.#ahead(1.9); this.pos.copy(p); this.pos.y = this.#top(p.x, p.z); this.group.visible = true; this.#face(this.sys.camera.position, true); this.#poof(); this.squash = -.5; this.vy = 2.4; this.air = true; this.#go('look', 2.4);
-    this.sys.sound.play('chirp'); this.sys.hint(`${this.name} está no chão: incline o iPhone para baixo. Faça carinho passando a mão nele.`, 7000);
+    this.sys.sound.play('chirp'); this.sys.hint(`${this.name} está no chão: incline o celular para baixo. Faça carinho passando a mão nele.`, 7000);
   }
 
   /* ---- corpo ---- */
@@ -75,7 +75,7 @@ export class Pet {
     this.#go('look', 2);
   }
   call(quiet) { this.#wake(true); const p = this.#ahead(1.15, rand(-.2, .2)); this.#walkTo(p.x, p.z, 'look', true); this.sys.sound.play('chirp', { k: 1.1 }); if (!quiet) this.#where(); }
-  #where() { setTimeout(() => { if (!this.group) return; const s = this.sys.project(this.pos), { H, W } = this.sys.view; if (!s.front || s.y > H * .98 || s.x < 0 || s.x > W) this.sys.hint(s.front && s.y > H ? `${this.name} está perto do seu pé: incline o iPhone para baixo.` : `${this.name} está ${s.cx < 0 ? 'à esquerda' : 'à direita'}.`, 3200); }, 1500); }
+  #where() { setTimeout(() => { if (!this.group) return; const s = this.sys.project(this.pos), { H, W } = this.sys.view; if (!s.front || s.y > H * .98 || s.x < 0 || s.x > W) this.sys.hint(s.front && s.y > H ? `${this.name} está perto do seu pé: incline o celular para baixo.` : `${this.name} está ${s.cx < 0 ? 'à esquerda' : 'à direita'}.`, 3200); }, 1500); }
   #sleep() { this.#go('sleep', 1e9); this.sys.hint(`${this.name} dormiu. Toque nele ou em Chamar para acordar.`, 3000); }
   #wake(quiet) { if (this.state !== 'sleep') return; this.squash = -.35; this.#go('look', 1.6); if (!quiet) this.sys.sound.play('chirp', { k: .9 }); }
   treat() {

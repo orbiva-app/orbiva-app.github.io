@@ -6,12 +6,14 @@
 import { h, icon, iconButton } from './window-manager.js';
 import { art } from './app-icons.js';
 import { openSheet } from './apps.js';
+import { TIPS } from './device.js';
 
 const plain = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w\s%]/g, ' ').replace(/\s+/g, ' ').trim();
 /** Palavras que levam a cada app, das mais específicas para as mais gerais. */
 const APPS = [['scan', /escane|escanear/], ['saber', /sabre|ritmo|saber/], ['hoops', /basquete|cesta/], ['arena', /tiro|arena|robo|atirar/], ['pet', /bichinho|mascote|\bpet\b/], ['gallery', /galeria|fotos?|quadros?/], ['notes', /notas?|lembretes?/], ['sandbox', /sandbox|sandebox|objetos|fisica/], ['draw', /desenh/], ['worlds', /mundos?|cenarios?/], ['widgets', /widgets?|relogio|clima|calendario/], ['settings', /configurac|ajustes/], ['browser', /navegador|internet|\bsite/], ['library', /biblioteca|aplicativos|\bapps?\b/], ['questub', /quest(ub|ube|iube)?|you ?tube|videos?/]];
 const WORLDS = [['bed', /\bcama\b/, 'Cama no oceano'], ['space', /espaco|planeta|galaxia/, 'Espaço'], ['sea', /fundo do oceano|\bmar\b|praia/, 'Fundo do mar'], ['bed', /oceano|chuva/, 'Cama no oceano'], ['city', /cidade|noite na cidade|predios/, 'Cidade'], ['snow', /neve|montanha|frio/, 'Neve'], ['home', /lago|inicial|normal|original/, 'Lago']];
 const EXAMPLES = ['Abrir Questub', 'Tocar música para relaxar', 'Modo cinema', 'Ir para o espaço', 'Ir para a cama no oceano', 'Criar nota comprar pão', 'Pausar'];
+
 
 export class Voice {
   static granted = false;
@@ -22,7 +24,7 @@ export class Voice {
   }
   constructor(sys) { this.sys = sys; this.SR = window.SpeechRecognition || window.webkitSpeechRecognition; }
   open() {
-    if (!this.SR) return this.#card('Sem comando de voz aqui', 'Este navegador não reconhece fala. No iPhone, use o Safari e ligue o Ditado em Ajustes, Geral, Teclado.', false);
+    if (!this.SR) return this.#card('Sem comando de voz aqui', TIPS.noSpeech, false);
     if (this.sys.box.on && !Voice.granted) return this.#card('O microfone não foi liberado', 'Ligue “Usar comando de voz” na tela de entrada do VR Box.', false);
     if (this.rec) return this.stop(); this.#listen();
   }
@@ -38,7 +40,7 @@ export class Voice {
     rec.onstart = () => { Voice.granted = true; sys.sound.play('open'); this.#chip('Estou ouvindo…', 'live'); this.sub.textContent = `Diga, por exemplo: “${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}”`; };
     rec.onresult = e => { const r = e.results[e.results.length - 1]; last = r[0].transcript; this.#chip(last, 'live'); this.sub.textContent = ''; if (r.isFinal) finish([...r].map(a => a.transcript)); };
     rec.onerror = e => {
-      done = true; this.#resume(); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.#hide(); this.#card('Toque para falar', e.error === 'not-allowed' ? 'O iPhone pede um toque com o dedo e a permissão do microfone. O que você falar é transcrito pelo serviço de ditado do navegador.' : 'O ditado está desligado. No iPhone: Ajustes, Geral, Teclado, Ativar Ditado.', true); }
+      done = true; this.#resume(); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.#hide(); this.#card('Toque para falar', e.error === 'not-allowed' ? 'O celular pede um toque com o dedo e a permissão do microfone. O que você falar é transcrito pelo serviço de ditado do navegador.' : TIPS.speechOff, true); }
       else { this.#chip(e.error === 'no-speech' ? 'Não ouvi nada' : e.error === 'network' ? 'Sem internet para reconhecer a fala' : 'O microfone parou'); this.sub.textContent = 'Toque no microfone para tentar de novo.'; this.#hide(2600); }
     };
     rec.onend = () => { if (this.rec === rec) this.rec = null; if (!done && last) finish([last]); else if (!done) { this.#resume(); this.#hide(300); } };

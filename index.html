@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Orbiva</title>
-  <meta name="description" content="Interface espacial no Safari do iPhone, com giroscópio, passthrough e rastreamento de mãos.">
+  <meta name="description" content="Interface espacial no navegador do celular, com giroscópio, passthrough e rastreamento de mãos.">
   <meta name="theme-color" content="#0a0d14">
   <meta name="color-scheme" content="dark">
   <meta name="format-detection" content="telephone=no">
@@ -20,7 +20,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Orbiva">
-  <meta property="og:description" content="Seu espaço, na sua frente. Abra no iPhone.">
+  <meta property="og:description" content="Seu espaço, na sua frente. Abra no celular.">
   <meta property="og:url" content="https://orbiva-app.github.io/">
   <meta property="og:image" content="https://orbiva-app.github.io/assets/capa.jpg">
   <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
@@ -79,7 +79,7 @@
     <div id="boot-orb" aria-hidden="true"></div>
     <section class="boot-card">
       <h1 aria-label="Orbiva"><span aria-hidden="true">O</span><span aria-hidden="true">r</span><span aria-hidden="true">b</span><span aria-hidden="true">i</span><span aria-hidden="true">v</span><span aria-hidden="true">a</span></h1>
-      <p class="boot-sub">Vire o iPhone de lado, segure à altura dos olhos e deixe uma das mãos livre atrás dele.</p>
+      <p class="boot-sub">Vire o celular de lado, segure à altura dos olhos e deixe uma das mãos livre atrás dele.</p>
 
       <ul class="boot-steps" aria-label="Permissões necessárias">
         <li id="step-gyro"><i class="app-ic" data-boot-art="gyro"></i><b>Movimento</b><em>Olhar em volta</em></li>
@@ -105,10 +105,10 @@
         box.innerHTML = '<b>' + title + '</b><span>' + html + '</span>';
       }
       if (location.protocol === 'file:') {
-        warn('Abra por um servidor', 'O Safari não carrega módulos JavaScript nem libera a câmera a partir de um arquivo local. Hospede a pasta em um endereço <code>https://</code>.');
+        warn('Abra por um servidor', 'O navegador não carrega módulos JavaScript nem libera a câmera a partir de um arquivo local. Hospede a pasta em um endereço <code>https://</code>.');
         btn.disabled = true;
       } else if (!window.isSecureContext) {
-        warn('Esta página está em http://', 'O iOS só libera câmera e giroscópio em endereços <code>https://</code> ou em <code>localhost</code>. Abra a versão segura deste site para usar mãos, passthrough e visão 360°.');
+        warn('Esta página está em http://', 'O celular só libera câmera e giroscópio em endereços <code>https://</code> ou em <code>localhost</code>. Abra a versão segura deste site para usar mãos, passthrough e visão 360°.');
         btn.firstElementChild.textContent = 'Continuar sem câmera e sensores';
       }
       window.__bootWarn = warn;

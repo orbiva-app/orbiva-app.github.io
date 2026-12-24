@@ -23,7 +23,7 @@ const RED = new THREE.Color(1, .16, .38), BLUE = new THREE.Color(.10, .62, 1);
 
 export class Saber extends Game {
   constructor(sys) {
-    super(sys, { id: 'saber', title: 'Sabre no Ritmo', icon: 'saber', color: 'g-pink', room: false, tips: [['Cortar', 'Passe a mão pelo bloco quando ele chegar perto. Sem a mão, risque a tela com o dedo.'], ['Seta', 'Cortar na direção da seta vale o dobro.'], ['Duas mãos', 'Rosa é da esquerda, azul é da direita. Precisa do iPhone apoiado.']] });
+    super(sys, { id: 'saber', title: 'Sabre no Ritmo', icon: 'saber', color: 'g-pink', room: false, tips: [['Cortar', 'Passe a mão pelo bloco quando ele chegar perto. Sem a mão, risque a tela com o dedo.'], ['Seta', 'Cortar na direção da seta vale o dobro.'], ['Duas mãos', 'Rosa é da esquerda, azul é da direita. Precisa do celular apoiado.']] });
     this.level = store.get('saber.level', 'normal'); this.song = store.get('saber.song', 'sunset'); this.two = store.get('saber.two', false);
   }
   options() {

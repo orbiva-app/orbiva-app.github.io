@@ -11,6 +11,7 @@ import { HOLD_MENU_S } from './hand-tracking.js';
 import { wrapPi } from './gyroscope.js';
 import { TAPPABLE, pickAt } from './aim.js';
 import { art } from './app-icons.js';
+import { buzz } from './device.js';
 
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
@@ -244,13 +245,14 @@ export class SpatialPanel {
     if (!this.object.visible) return;
     const n = this.now, g = this.goal, eye = this.sys.camera.position;
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
+    this.fill = damp(this.fill || 0, this.full ? 1 : 0, 7, dt); if (this.full) this.ful = this.full; const F = this.fill > .001 && this.ful, grow = F ? 1 + (F.scale - 1) * this.fill : 1, pitch = n.pitch - (F ? F.drop * this.fill : 0);     // full: { scale, drop }, o vídeo enchendo a tela
     if (this.pose) {                                               // o cinema decide direção e inclinação por conta própria
       this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.pose); this.object.scale.setScalar(PX * n.scale); return;
     }
-    const cp = Math.cos(n.pitch);
-    this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(n.pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
-    this.object.quaternion.setFromEuler(this._e.set(n.pitch - this.tilt, n.yaw, 0));
-    this.object.scale.setScalar(PX * n.scale);
+    const cp = Math.cos(pitch);
+    this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
+    this.object.quaternion.setFromEuler(this._e.set(pitch - this.tilt, n.yaw, 0));
+    this.object.scale.setScalar(PX * n.scale * grow);
   }
   dispose() { clearTimeout(this._t); this.sys.cssScene.remove(this.object); this.el.remove(); }
 }
@@ -380,7 +382,7 @@ export class WindowManager {
   make(opts) { const win = new SpatialWindow(this, opts); win.closed = true; return win; }
   #revive(win) {
     Object.assign(win, { closed: false, minimized: false, moved: false, resized: false, theater: false, mini: false, home: null, follow: null, size: null });
-    win.el.classList.remove('mini', 'idle', 'playing'); win.panel.lambda = 12; win.applySize(); return win;
+    win.el.classList.remove('mini', 'idle', 'gone', 'playing'); win.panel.full = null; win.panel.fill = 0; win.panel.lambda = 12; win.applySize(); return win;
   }
 
   /**
@@ -571,6 +573,19 @@ export class InteractionManager {
 
   /** Alguma mão está com a mira sobre este elemento? */
   over(el) { return Object.values(this.ptr).some(p => p.hand?.visible && p.over && el.contains(p.over) && (!p.hand.gaze || p.hand.low)); }     // o olhar está sempre sobre alguma coisa: só conta na parte de baixo
+  /**
+   * Alguém está usando este elemento? Conta pinçar e passar a mira por ele. Mira esquecida em cima, só tremendo, não conta:
+   * a referência acompanha a mão devagar, então só um movimento de verdade se afasta dela.
+   */
+  busy(el, dt) {
+    let on = false; const r = el.getBoundingClientRect();
+    for (const p of Object.values(this.ptr)) {
+      if (!p.hand?.visible || !p.over || !el.contains(p.over) || (p.hand.gaze && !p.hand.low)) { p.rest = null; continue; }
+      const q = this.sys.toScreen(p.x, p.y, el), x = (q.x - r.left) / (r.width || 1), y = (q.y - r.top) / (r.width || 1), o = p.rest; if (!o || o.el !== el) { p.rest = { el, x, y }; on = true; continue; }
+      if (p.down || Math.hypot(x - o.x, y - o.y) > .035) on = true; const k = 1 - Math.exp(-dt / .7); o.x += (x - o.x) * k; o.y += (y - o.y) * k;
+    }
+    return on;
+  }
   /** Um ponteiro deixou de existir. */
   drop(id) { const p = this.ptr[id]; this.#release(p, true); this.#setHover(p, p.over = null); if (p.hand) p.hand.visible = false; }
 
@@ -680,8 +695,8 @@ export class InteractionManager {
     if (!t?.isConnected) return;
     if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true })); return; }
     if (this.sys.box.on && t.closest('a[href]')) { this.sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); return; }
-    if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O iOS só libera este campo com um toque real na tela.', 'phone'); return; }
-    if (t.matches(TAPPABLE)) this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click');
+    if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O celular só libera este campo com um toque real na tela.', 'phone'); return; }
+    if (t.matches(TAPPABLE)) { this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click'); if (!this.sys.box.on) buzz(9); }
     if (p.hand) p.hand.ping = 1;
     t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: p.sx ?? p.x, clientY: p.sy ?? p.y }));
   }

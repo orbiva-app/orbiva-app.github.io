@@ -8,7 +8,8 @@
  *   mãos          a câmera ultra-angular entra no lugar da normal: vê as mãos em quase toda a vista (main.js, lens)
  *   controle      mãos; sem elas, a mira no centro do olhar clica quando fica parada. Controles Bluetooth também clicam.
  *                 A tela do celular não responde a toque nenhum: tudo se faz aqui dentro
- *   sair          botão do VR Box na barra; com o celular fora do óculos, deixá-lo em pé por alguns segundos
+ *   sair          botão do VR Box na barra; com o celular fora do óculos, deixá-lo em pé por alguns segundos.
+ *                 No Android a tela fica travada de lado: ali quem sai é o Voltar do celular
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, segmented, toggle, findScroller } from './window-manager.js';
@@ -18,6 +19,7 @@ import { bend, unbend, IPD_M, K1, K2 } from './lens.js';
 import { art } from './app-icons.js';
 import { openSheet } from './apps.js';
 import { place } from './install.js';
+import { ANDROID, TIPS, landscape } from './device.js';
 import { wrapPi } from './gyroscope.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
@@ -105,11 +107,11 @@ export class VrBox {
     const talk = !!(window.SpeechRecognition || window.webkitSpeechRecognition), shut = () => { close(); if (!this.on) qt.rest(); };
     this.sheet = openSheet(h('div', { class: 'sheet-card box-card', role: 'dialog', 'aria-label': 'Modo VR Box' },
       h('header', {}, h('span', { class: 'app-ic g-blue', html: art('vrbox') }), h('h2', { text: 'Modo VR Box' }), iconButton('close', 'Fechar', shut)),
-      h('ol', { class: 'box-steps' }, step('1', 'Abra a tampa da frente do óculos', 'A câmera precisa ver as suas mãos'), step('2', 'Vire o iPhone de lado', 'Destrave a rotação na Central de Controle'), step('3', 'Encaixe com o risco no meio', `Você tem ${SETTLE_S} segundos depois de começar`)),
+      h('ol', { class: 'box-steps' }, step('1', 'Abra a tampa da frente do óculos', 'A câmera precisa ver as suas mãos'), step('2', 'Vire o celular de lado', TIPS.rotate), step('3', 'Encaixe com o risco no meio', `Você tem ${SETTLE_S} segundos depois de começar`)),
       h('div', { class: 'box-rows' },
         h('div', { class: 'box-row' }, h('span', { text: 'Ver' }), where),
         h('div', { class: 'box-row' }, h('span', {}, 'Clicar com o olhar', h('small', { text: 'Quando não houver mãos à vista' })), toggle(S.boxGaze, 'Clicar com o olhar', v => sys.set('boxGaze', v))),
-        talk ? h('div', { class: 'box-row' }, h('span', {}, 'Usar comando de voz', h('small', { text: 'O iPhone pede a permissão agora: lá dentro não dá' })), toggle(S.boxVoice, 'Usar comando de voz', v => sys.set('boxVoice', v))) : null,
+        talk ? h('div', { class: 'box-row' }, h('span', {}, 'Usar comando de voz', h('small', { text: 'O celular pede a permissão agora: lá dentro não dá' })), toggle(S.boxVoice, 'Usar comando de voz', v => sys.set('boxVoice', v))) : null,
         !qt.api.key ? h('div', { class: 'box-row' }, h('span', {}, 'YouTube sem chave', h('small', { text: 'Colar a chave aqui fora é bem mais rápido' })), h('button', { class: 'btn', text: 'Conectar', on: { click: () => { shut(); qt.setup(); } } })) : null),
       bars ? h('p', { class: 'box-note', text: 'Pelo ícone na Tela de Início a imagem ocupa a tela toda. Aqui no navegador, a barra corta um pedaço.' }) : null,
       h('button', { class: 'btn primary big', text: 'Começar', on: { click: () => { qt.unlock(); if (S.boxVoice && talk) this.voice?.allow(); close(); this.start(); } } })));         // último toque: libera o som e a voz para o resto da sessão
@@ -118,6 +120,8 @@ export class VrBox {
   start() {
     const { sys } = this; if (this.on) return; const { settings: S } = sys;
     if (sys.arena) sys.arena.exit(); sys.setTheater(null); sys.keyboard.close(); sys.nativeInput.close(false); sys.gate?.done(false); sys.gate = null; sys.handRenderer.portal(null); sys.worldCanvas.style.clipPath = '';
+    landscape(true).then(() => { if (!this.on) landscape(false); });      // tem que partir do toque
+    if (ANDROID) document.addEventListener('fullscreenchange', this.onFull ??= () => { if (this.on && !document.fullscreenElement) this.exit(); });
     this.on = true; this.level = false; this.up = 0; Lessons.use(true); this.since = performance.now(); this.settled = false; this.last = -1; this.dark = 1; this.darkGoal = 0; this.was = { mode: sys.state.mode, smooth: sys.gyro.smoothing, dock: sys.dock.isOpen };
     document.documentElement.classList.add('box');
     // Olho direito e quadro de avisos. Ficam depois dos originais: quem procura por id acha sempre o original.
@@ -137,7 +141,7 @@ export class VrBox {
   #adopt(el) { const mark = document.createComment(''); el.replaceWith(mark); this.board.append(el); this.homes.push([el, mark]); }
 
   exit(quiet) {
-    if (!this.on) return; const { sys } = this; this.on = false; document.documentElement.classList.remove('box'); Lessons.use(false); sys.lens(false);
+    if (!this.on) return; const { sys } = this; this.on = false; document.documentElement.classList.remove('box'); landscape(false); if (this.onFull) document.removeEventListener('fullscreenchange', this.onFull); Lessons.use(false); sys.lens(false);
     sys.stage.single(); this.boardStage.single(); for (const [el, mark] of this.homes) mark.replaceWith(el); this.homes = [];
     for (const p of Object.values(this.panes)) p.remove(); this.guard.remove(); this.wait = null; this.msg?.remove(); this.boardScene = this.boardStage = this.board = null;
     sys.wm.get('vrbox')?.close(); this.#grid(false); this.gaze.visible = false; this.gaze.alpha = 0; sys.interaction.drop('gaze');
@@ -153,7 +157,7 @@ export class VrBox {
     this.guard = h('div', { id: 'box-guard' }, h('i', { class: 'box-line' }), this.wait); document.body.append(this.guard);
     const deaf = e => {
       e.preventDefault(); e.stopPropagation(); if (e.type !== 'pointerdown') return; sys.sound.resume(); const now = performance.now();
-      if (this.settled && !this.turned && now - last > 9000) { last = now; sys.hint('A tela não responde a toques aqui. Use as mãos ou o olhar. Para sair, deixe o celular em pé.', 4600); }
+      if (this.settled && !this.turned && now - last > 9000) { last = now; sys.hint('A tela não responde a toques aqui. Use as mãos ou o olhar. ' + TIPS.leave, 4600); }
     };
     for (const t of ['pointerdown', 'pointerup', 'click', 'touchstart', 'touchend']) this.guard.addEventListener(t, deaf, { passive: false });
   }
@@ -162,7 +166,7 @@ export class VrBox {
     if (!this.turned) { this.level = true; this.up = 0; return; }
     this.up += dt; const left = Math.ceil((this.level ? UPRIGHT_S : WAIT_S) - this.up), count = this.level || left <= 8; if (left === this.upLast) return; this.upLast = left;
     this.upT.textContent = this.level ? `Saindo do VR Box em ${Math.max(0, left)}` : 'Vire o celular de lado';
-    this.upS.textContent = this.level ? 'Para continuar, deixe o celular de lado.' : `Se a tela não girar, destrave a rotação na Central de Controle.${count ? ` Saindo em ${Math.max(0, left)}.` : ''}`;
+    this.upS.textContent = this.level ? 'Para continuar, deixe o celular de lado.' : `${TIPS.stuck}${count ? ` Saindo em ${Math.max(0, left)}.` : ''}`;
     if (count && left > 0) this.sys.sound.play('tick'); if (left <= 0) setTimeout(() => this.exit());
   }
 

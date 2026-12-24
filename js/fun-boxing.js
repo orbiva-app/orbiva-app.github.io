@@ -9,7 +9,7 @@ const COMBOS = [['jab'], ['cross'], ['jab', 'cross'], ['jab', 'jab', 'cross'], [
 const PACE = { calm: [1.0, 'Leve'], normal: [.76, 'Normal'], fast: [.56, 'Rápido'] }, ROUND = 60;
 
 export class Boxing extends Play {
-  constructor(sys) { super(sys, { id: 'boxing', title: 'Boxe', icon: 'glove', color: 'g-red', room: false, tips: [['Cor da mão', 'Azul é a esquerda e vermelho é a direita. Com o dedo, toque na manopla.'], ['No tempo', 'Acerte quando o aro encostar na manopla para valer o máximo.'], ['Cuidado', 'Afaste-se de móveis e segure bem o iPhone. Uma mão segura, a outra soca: ligue Uma mão.']] }); this.pace = store.get('boxing.pace', 'normal'); this.one = store.get('boxing.one', true); }
+  constructor(sys) { super(sys, { id: 'boxing', title: 'Boxe', icon: 'glove', color: 'g-red', room: false, tips: [['Cor da mão', 'Azul é a esquerda e vermelho é a direita. Com o dedo, toque na manopla.'], ['No tempo', 'Acerte quando o aro encostar na manopla para valer o máximo.'], ['Cuidado', 'Afaste-se de móveis e segure bem o celular. Uma mão segura, a outra soca: ligue Uma mão.']] }); this.pace = store.get('boxing.pace', 'normal'); this.one = store.get('boxing.one', true); }
   options() { return [segmented(Object.entries(PACE).map(([k, v]) => [k, v[1]]), this.pace, v => { this.pace = v; store.set('boxing.pace', v); }), segmented([['1', 'Uma mão'], ['2', 'Duas mãos']], this.one ? '1' : '2', v => { this.one = v === '1'; store.set('boxing.one', this.one); })]; }
   build() {
     const skin = std('#c98d63'), shirt = std('#20262f'), pad = std('#151920', { roughness: .4 }), g = this.coach = new THREE.Group(); this.root.add(g); const add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); g.add(o); return o; };

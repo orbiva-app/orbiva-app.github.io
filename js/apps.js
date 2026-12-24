@@ -3,6 +3,7 @@
  *   1 Utilidades · 2 YouTube (API, cota, cache) · 3 Questub · 4 Navegador
  *   5 Sandbox 3D · 6 Desenho Aéreo · 7 Widgets · 8 Configurações · 9 Arena · 10 Registro
  */
+import { IOS as IS_IOS } from './device.js';
 import * as THREE from 'three';
 import { h, icon, iconButton, slider, toggle, segmented, makeDrag } from './window-manager.js';
 import { art } from './app-icons.js';
@@ -12,7 +13,6 @@ import { RoomScan } from './scan.js';
 import { WorldsApp } from './worlds-app.js';
 
 const { clamp } = THREE.MathUtils;
-const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /* ================================================================== 1. utilidades */
 
@@ -275,7 +275,7 @@ function parseVideoId(s) {
 /* ================================================================== 3. Questub */
 
 /** Tempo sem a mão na janela até os botões do vídeo sumirem. */
-const IDLE_MS = 8000;
+const IDLE_MS = 6000;
 
 let ytReady;
 const loadYT = () => ytReady ??= new Promise((ok, fail) => {
@@ -381,9 +381,9 @@ class Questub {
     const close = () => { this.sheet?.close(); this.sheet = null; scrollTo(0, 0); };
 
     const paste = async e => {
-      if (!(e.isTrusted || e.fromTouch)) return say('O iOS só libera a área de transferência com um toque do dedo.', 'err');
+      if (!(e.isTrusted || e.fromTouch)) return say('O navegador só libera a área de transferência com um toque do dedo.', 'err');
       try { const t = await readClipboard(); if (!t) return say('A área de transferência está vazia.', 'err'); input.value = t; say('Chave colada. Toque em Salvar e Entrar.', 'ok'); }
-      catch { say('O Safari bloqueou a colagem. Segure o dedo no campo e escolha Colar.', 'err'); input.focus(); }
+      catch { say('O navegador bloqueou a colagem. Segure o dedo no campo e escolha Colar.', 'err'); input.focus(); }
     };
     const save = async () => {
       const key = input.value.trim().replace(/\s+/g, '');
@@ -452,7 +452,7 @@ class Questub {
     const { sys } = this, win = this.shell ??= this.#shell(); this.win = win;
     this.search.placeholder = this.demo ? 'Cole um link do YouTube' : 'Pesquisar ou colar um link'; this.search.set('', false);
     sys.wm.open({ id: 'questub', reuse: win }); this.#curve(this.prefs.curve);
-    this.tick = () => this.#update(); sys.updaters.add(this.tick);
+    this.tick = dt => this.#update(dt); sys.updaters.add(this.tick);
     this.cat = 'all'; this.tab = 'favs';
     this.go('home');
   }
@@ -490,7 +490,7 @@ class Questub {
       onExpand: () => this.mini(false),
       onClose: () => this.#dispose(),
     });
-    win.el.addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true);
+    this.wakeOn ??= (addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true), true);          // um toque em qualquer lugar da tela traz os botões de volta
     win.panel.object.live = true; return win;
   }
 
@@ -709,17 +709,23 @@ class Questub {
   }
   /** Outro app vai abrir: se algo está tocando, segue num canto. */
   tuck() { if (this.video && this.playing && !this.win?.minimized) this.mini(true); }
-  /** Sem a mira da mão (ou o dedo) na janela por um tempo, os botões somem e o vídeo cresce no lugar deles. */
-  #watchIdle(now) {
-    const { win } = this, can = this.playing && this.started && !win.theater && !win.mini && !win.minimized && !this.popKind && !this.needTap && !this.needStart && !this.seek.dragging && !this.frame.querySelector('.qt-err');
-    if (!can || this.sys.interaction.over(win.el)) this.pokeT = now;
+  /** Sem ninguém passar a mira (ou o dedo) pela janela por um tempo, tudo some e o vídeo cresce até encher a tela. */
+  #watchIdle(now, dt) {
+    const { win } = this, { interaction: I, dock } = this.sys, can = this.playing && this.started && !win.theater && !win.mini && !win.minimized && !win.el.classList.contains('dragging') && !this.popKind && !this.needStart && !this.seek.dragging && !this.frame.querySelector('.qt-err');
+    if (!can || I.busy(win.el, dt) || I.over(dock.el) || I.over(document.getElementById('home-btn'))) this.pokeT = now;
     this.#setIdle(now - this.pokeT > IDLE_MS); this.#catching();
+  }
+  /** Quanto a janela cresce para o vídeo encher a tela. Com outras abertas, fica do tamanho que está. */
+  #fullSize() {
+    const { sys, win } = this, { view: V, wm } = sys, others = wm.visible.some(w => w !== win && !w.mini), px = wm.scale; if (others) return { scale: 1, drop: 0 };
+    const tall = this.view === 'shorts' && this.video.sec <= 180, ar = tall ? 9 / 16 : 16 / 9, w = Math.min(win.w, win.h * ar) * px, k = Math.min(V.W / w, V.H / (w / ar)) * (win.moved ? win.panel.goal.dist / wm.R : 1);
+    return { scale: clamp(k, 1, sys.box.on ? 1.15 : 2), drop: win.moved ? 0 : wm.lift };
   }
   #setIdle(on) {
     if (!!this.idle === on) return; this.idle = on; clearTimeout(this.idleT);
-    const p = this.playerEl, bar = this.win.bar; for (const e of [this.info, this.bar, bar]) e.toggleAttribute('inert', on);
-    p.classList.add('easing'); p.classList.toggle('idle', on); this.win.el.classList.toggle('idle', on);
-    if (on) this.idleT = setTimeout(() => { p.classList.add('gone'); this.#fit(); }, 380); else { p.classList.remove('gone'); this.#fit(); this.idleT = setTimeout(() => p.classList.remove('easing'), 450); }
+    const p = this.playerEl, W = this.win.el; for (const e of [this.info, this.bar, this.win.bar, this.sidebar]) e.toggleAttribute('inert', on);
+    p.classList.add('easing'); W.classList.toggle('idle', on); document.body.classList.toggle('watching', on);
+    if (on) this.idleT = setTimeout(() => { W.classList.add('gone'); this.#fit(); this.win.panel.full = this.#fullSize(); }, 380); else { W.classList.remove('gone'); this.win.panel.full = null; this.#fit(); this.idleT = setTimeout(() => p.classList.remove('easing'), 450); }
   }
   #right() {
     this.list = h('div', { class: 'qt-list scroll' });
@@ -801,8 +807,8 @@ class Questub {
       } else this.soundOk = true;
     }, 650);
   }
-  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'O iPhone segurou o som deste vídeo. Ele é liberado no botão Começar, ao entrar' : 'Toque na tela com o dedo para ligar o som'; this.soundTip.hidden = false; if (this.sys.box.on) setTimeout(() => { if (this.sys.box.on) this.soundTip.hidden = true; }, 7000); }
-  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'O vídeo não começou. O Modo Pouca Energia do iPhone segura vídeos: desligue antes de entrar' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'O celular segurou o som deste vídeo. Ele é liberado no botão Começar, ao entrar' : 'Toque na tela com o dedo para ligar o som'; this.soundTip.hidden = false; if (this.sys.box.on) setTimeout(() => { if (this.sys.box.on) this.soundTip.hidden = true; }, 7000); }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'O vídeo não começou. A economia de bateria do celular pode segurar vídeos: desligue antes de entrar' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
   /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
   #watch(v) {
     clearTimeout(this.watchT); let tries = 0;
@@ -942,10 +948,10 @@ class Questub {
   }
   #curve(v) { this.prefs.curve = v; this.win.el.style.setProperty('--curve', (v * 2).toFixed(3)); this.#fit(); }
 
-  #update() {
+  #update(dt = .016) {
     const now = performance.now();
     if (!this.video || !this.yt?.getCurrentTime) return;
-    this.#watchIdle(now);
+    this.#watchIdle(now, dt);
     if (this.win.theater && this.spherical && now - (this.sphT || 0) > 45) {      // vídeo 360°: a cabeça gira a imagem e a tela acompanha
       this.sphT = now;
       const g = this.sys.gyro, deg = 180 / Math.PI;
@@ -974,9 +980,9 @@ class Questub {
     this.win.el.classList.remove('playing');
   }
   #dispose() {
-    this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); clearTimeout(this.lockT);
+    this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); clearTimeout(this.lockT); this.#setIdle(false);
     // Som liberado: o player fica guardado com a janela, e da próxima vez o vídeo já abre com som.
-    if (this.soundOk === true && this.yt?.loadVideoById) { try { this.yt.stopVideo(); } catch { /* player ocupado */ } if (this.idle) this.#setIdle(false); this.poster.classList.add('off'); }
+    if (this.soundOk === true && this.yt?.loadVideoById) { try { this.yt.stopVideo(); } catch { /* player ocupado */ } this.poster.classList.add('off'); }
     else { this.soundOk = undefined; try { this.yt?.destroy?.(); } catch { /* player já removido */ } this.yt = null; this.shell = null; }
     this.needTap = this.needStart = this.playing = this.started = false; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null; this.idle = false; clearTimeout(this.idleT); this.rightMode = 'rel';
   }
@@ -1011,7 +1017,7 @@ class Browser {
     this.stack = []; this.pos = -1;
     this.url = textField(sys, { placeholder: 'Endereço ou assunto', label: 'Endereço ou pesquisa', iconName: 'globe', onSubmit: q => this.go(q) });
     this.body = h('div', { class: 'br-body' });
-    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (sys.box.on) return sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
+    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no navegador', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (sys.box.on) return sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O navegador só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
     sys.wm.open({
       id, title: 'Navegador', size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } },
@@ -1035,14 +1041,14 @@ class Browser {
     this.body.replaceChildren(page);
     if (u === 'home' || u === 'wiki:') {
       page.append(h('div', { class: 'br-tiles' }, SITES.map(([t, ic, c, url]) => h('button', { class: 'br-tile', on: { click: () => (url === 'wiki:' ? this.go('wiki:Wikipédia') : this.go(url)) } }, h('span', { class: 'app-ic ' + c, html: art(ic) }), t))),
-        h('p', { class: 'empty', style: { padding: '0 20px' }, text: 'Digite um assunto para ler na Wikipédia ou um endereço para abrir o site. Sites que bloqueiam janelas abrem pelo botão do Safari.' }));
+        h('p', { class: 'empty', style: { padding: '0 20px' }, text: 'Digite um assunto para ler na Wikipédia ou um endereço para abrir o site. Sites que bloqueiam janelas abrem pelo botão do navegador.' }));
       return;
     }
     if (u.startsWith('http')) {
       let host; try { host = new URL(u); } catch { page.append(h('div', { class: 'empty', text: 'Endereço inválido.' })); return; }
       if (host.origin === location.origin) { page.append(h('div', { class: 'empty', text: 'Você já está aqui.' })); return; }
       const f = h('iframe', { src: u, sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups', referrerpolicy: 'strict-origin-when-cross-origin', title: host.hostname });
-      f.addEventListener('handtap', () => (this.sys.box.on ? this.sys.toast('Esta página é só para olhar', 'O Safari não deixa a pinça agir dentro de outros sites. A Wikipédia funciona inteira aqui.', 'globe') : this.sys.toast('Use o dedo nesta página', 'O Safari não deixa a pinça agir dentro de outros sites.', 'hand')));
+      f.addEventListener('handtap', () => (this.sys.box.on ? this.sys.toast('Esta página é só para olhar', 'O navegador não deixa a pinça agir dentro de outros sites. A Wikipédia funciona inteira aqui.', 'globe') : this.sys.toast('Use o dedo nesta página', 'O navegador não deixa a pinça agir dentro de outros sites.', 'hand')));
       this.body.replaceChildren(f);
       return;
     }
@@ -1123,7 +1129,7 @@ class Sandbox {
     clearTimeout(this.lookT);
     this.lookT = setTimeout(() => {
       if (!this.items?.includes(item)) return; const { view } = this.sys, s = this.sys.project(item.mesh.position);
-      if (s.front && s.y > view.H * .97) this.sys.hint(`${THINGS[item.kind].label} no chão: incline o iPhone para baixo.`, 3200);
+      if (s.front && s.y > view.H * .97) this.sys.hint(`${THINGS[item.kind].label} no chão: incline o celular para baixo.`, 3200);
     }, 1100);
   }
   /** Chão infinito e, se a sala foi escaneada, móveis e paredes. */
@@ -1375,15 +1381,15 @@ class Settings {
           row('Tutorial de gestos', 'Mostra os movimentos e ajusta a pinça à sua mão.', h('button', { class: 'pill', text: 'Abrir', on: { click: () => { sys.dock.hide(); sys.tour.run(); } } })),
           row('Clique por espera', 'Parar a mira num botão por um segundo também clica.', toggle(s.dwell, 'Clique por espera', v => sys.set('dwell', v))),
           row('Rastreamento de mãos', 'Desligue para economizar bateria.', toggle(s.hands, 'Rastreamento de mãos', v => sys.set('hands', v))),
-          row('Alcance das mãos', 'Longe usa uma imagem maior e exige mais do iPhone.', segmented([['640', 'Normal'], ['960', 'Longe']], String(s.detail), v => sys.set('detail', +v))),
+          row('Alcance das mãos', 'Longe usa uma imagem maior e exige mais do celular.', segmented([['640', 'Normal'], ['960', 'Longe']], String(s.detail), v => sys.set('detail', +v))),
           row('Detector', 'Se as mãos falharem, experimente Compatível.', segmented([['auto', 'Auto'], ['main', 'GPU'], ['cpu', 'Compatível']], s.engine, v => sys.set('engine', v))),
           row('Suavização do olhar', 'Mais suave responde um pouco depois.', sl('smoothing', 'Suavização do olhar', 0, 1)),
           row('Ângulo da câmera', 'O escaneamento de sala mede sozinho. Ajuste só se algo escorregar ao girar.', sl('cameraFov', 'Ângulo da câmera', 50, 85)),
-          row('Altura do iPhone até o chão', 'Em metros. Deixa os objetos em tamanho real.', this.#height()),
+          row('Altura do celular até o chão', 'Em metros. Deixa os objetos em tamanho real.', this.#height()),
           row('Sala escaneada', 'Objetos 3D se apoiam nos móveis e somem atrás das paredes.', h('button', { class: 'pill', text: sys.space.room || sys.space.stored ? 'Ver ou refazer' : 'Escanear', on: { click: () => sys.launch('scan') } })),
           row('Qualidade gráfica', null, segmented([['auto', 'Auto'], ['0', 'Leve'], ['1', 'Média'], ['2', 'Alta']], s.quality, v => sys.set('quality', v))),
-          row('Ocultar a barra ao abrir apps', 'Só com o iPhone deitado.', toggle(s.autoHide, 'Ocultar a barra ao abrir apps', v => sys.set('autoHide', v))),
-          row('Bateria', 'O Safari não informa a carga do iPhone para sites.', h('span', { text: sys.dock.level != null ? sys.dock.level + '%' : 'Indisponível' })))),
+          row('Ocultar a barra ao abrir apps', 'Só com o celular deitado.', toggle(s.autoHide, 'Ocultar a barra ao abrir apps', v => sys.set('autoHide', v))),
+          row('Bateria', 'A carga aparece quando o navegador a informa.', h('span', { text: sys.dock.level != null ? sys.dock.level + '%' : 'Indisponível' })))),
     });
   }
 }

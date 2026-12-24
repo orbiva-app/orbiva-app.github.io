@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Orbiva</string>
+    <string name="sem_rede">Sem conexão</string>
+    <string name="sem_rede_texto">O Orbiva precisa da internet para abrir.</string>
+    <string name="tentar">Tentar de novo</string>
+    <color name="noite">#04060F</color>
+    <style name="Tela" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/noite</item>
+        <item name="android:colorAccent">#4B8DFF</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

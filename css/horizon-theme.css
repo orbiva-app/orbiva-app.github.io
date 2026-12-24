@@ -139,6 +139,7 @@ body.booting :is(#toasts, #hands) { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .boot-card h1 span, .boot-card > *, #enter-btn::before, body.gate #world { animation: none !important; } .ins-card { transition: none; } }
 
 /* 4. Componentes ---------------------------------------------------------- */
+a.btn { text-decoration: none; }
 .btn {
   min-height: 48px; padding: 0 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
   font-size: 17px; font-weight: 600; white-space: nowrap; color: var(--text); background: var(--well-hi);
@@ -325,7 +326,7 @@ html.lite .panel, html.lite .dock-seg, html.lite .vk-seg { -webkit-backdrop-filt
 
 /* 8. HUD, avisos e folhas 2D ---------------------------------------------- */
 #hud { position: fixed; inset: 0; z-index: 8; pointer-events: none; }
-#home-btn { position: absolute; left: calc(var(--safe-l) + 14px); top: calc(var(--safe-t) + 12px); width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; pointer-events: auto; background: rgba(16, 20, 28, .62); border: 1px solid var(--stroke); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); transition: transform .2s var(--ease), background .2s; }
+#home-btn { position: absolute; left: calc(var(--safe-l) + 14px); top: calc(var(--safe-t) + 12px); width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; pointer-events: auto; background: rgba(16, 20, 28, .62); border: 1px solid var(--stroke); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); transition: transform .2s var(--ease), background .2s, opacity .35s; }
 #home-btn svg { width: 27px; fill: none; stroke: #fff; stroke-width: 2.6; }
 #home-btn.hover, #home-btn:active { background: rgba(255, 255, 255, .28); transform: scale(1.08); }
 body.cinema #hud, body.cinema #toasts { visibility: hidden; }
@@ -478,8 +479,12 @@ html:not(.portrait) .playing .qt-side { display: none; }        /* assistindo, o
 /* Botões que somem quando a mão fica longe do vídeo */
 .qt-info, .qt-bar { transition: opacity .32s; }
 .qt-bar { flex: none; }
-.qt-player.idle .qt-info, .qt-player.idle .qt-bar, .win.idle .win-bar { opacity: 0; }
-.qt-player.gone .qt-info, .qt-player.gone .qt-bar { display: none; }
+.qt-right { transition: opacity .32s; } .qt-sound { transition: opacity .32s; }
+.win.idle .qt-info, .win.idle .qt-bar, .win.idle .win-bar, .win.idle .qt-right, .win.idle .qt-sound { opacity: 0; } .win.idle .win-bar, .win.idle .qt-right { pointer-events: none; }
+.win.gone .qt-info, .win.gone .qt-bar, .win.gone .qt-right { display: none; }
+/* Só o vídeo: sem moldura, e sem nada do sistema por cima */
+.win.gone .panel.qt-main { background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; } .win.gone .panel.qt-main::before, .win.gone .panel.qt-main::after { display: none; } .win.gone .qt-screen { background: none; }
+body.watching #home-btn { opacity: 0; pointer-events: none; } body.watching .dock .dock-seg { opacity: 0; } body.watching .dock { pointer-events: none; }
 .qt-player.easing .qt-frame { transition: width .4s var(--ease), height .4s var(--ease); } .qt-player.easing iframe { transition: transform .4s var(--ease); }
 .qt-catch { position: absolute; inset: 0; z-index: 3; display: none; } .qt-player.catch .qt-catch { display: block; }
 .cine-only { display: none; } .win.theater .cine-only { display: grid; } .win.theater .win-only { display: none; }

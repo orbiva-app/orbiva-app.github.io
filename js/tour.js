@@ -163,7 +163,7 @@ const SCENES = {
 };
 
 const LESSONS = [
-  { id: 'aim', title: 'Mire com a mão', text: 'Estenda a mão atrás do iPhone. O anel mostra para onde ela aponta e encosta sozinho no botão mais próximo.', ask: 'Mostre a mão para a câmera', done: 'Mão encontrada' },
+  { id: 'aim', title: 'Mire com a mão', text: 'Estenda a mão atrás do celular. O anel mostra para onde ela aponta e encosta sozinho no botão mais próximo.', ask: 'Mostre a mão para a câmera', done: 'Mão encontrada' },
   { id: 'pinch', title: 'Pince para clicar', text: 'Encoste o polegar no indicador e solte. Você pode pinçar rápido, sem apertar.', ask: 'Pince 3 vezes', done: 'Pinça ajustada à sua mão', need: 3 },
   { id: 'scroll', title: 'Pince e arraste para rolar', text: 'Segure a pinça e mova a mão. A lista acompanha e continua deslizando quando você solta.', ask: 'Segure a pinça e mova a mão', done: 'Isso mesmo' },
   { id: 'window', title: 'Leve as janelas com você', text: 'Pince a barra branca embaixo da janela para movê-la. Aproxime a mão para trazer, afaste para empurrar.' },
@@ -196,7 +196,7 @@ export class Tour {
     if (i >= this.total) return this.#summary();
     if (this.sheet) { this.sheet.remove(); this.sheet = null; this.body.hidden = false; }
     const L = this.L = LESSONS[i]; this.i = i; this.t = 0; this.ok = false; this.n = 0; this.mins = []; this.high = 0; this.low = 9; this.from = null;
-    this.count.textContent = `${i + 1} de ${this.total}`; this.h2.textContent = L.title; this.p.textContent = this.sys.box.on ? L.text.replace('atrás do iPhone', 'na frente do óculos') : L.text; this.dots.lastChild.style.display = this.sys.box.on ? 'none' : ''; this.back.disabled = !i; this.next.textContent = i === this.total - 1 ? 'Ver resumo' : 'Próximo';
+    this.count.textContent = `${i + 1} de ${this.total}`; this.h2.textContent = L.title; this.p.textContent = this.sys.box.on ? L.text.replace('atrás do celular', 'na frente do óculos') : L.text; this.dots.lastChild.style.display = this.sys.box.on ? 'none' : ''; this.back.disabled = !i; this.next.textContent = i === this.total - 1 ? 'Ver resumo' : 'Próximo';
     [...this.dots.children].forEach((d, k) => { d.className = k < i ? 'was' : k === i ? 'on' : ''; });
     this.text.classList.remove('in'); void this.text.offsetWidth; this.text.classList.add('in'); this.canvas.classList.remove('in'); void this.canvas.offsetWidth; this.canvas.classList.add('in');
     this._try = ''; this.#paintTry(); if (i) this.sys.sound.play('pop');
