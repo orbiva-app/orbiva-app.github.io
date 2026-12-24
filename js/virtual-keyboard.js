@@ -118,7 +118,7 @@ export class VirtualKeyboard {
   layout(instant) {
     const { W, H, f, portrait } = this.sys.view;
     const w = portrait ? 640 : 900, hh = 362;
-    this.el.style.width = w + 'px';
+    this.el.style.width = w + 'px'; const { wm, box } = this.sys; if (box.on) { this.panel.place({ yaw: wm.baseYaw, pitch: wm.basePitch - .46, dist: 1.2 }, instant); return; }
     const s = Math.min(W * .96 / w, H * .56 / hh);
     const down = H / 2 - hh * s / 2 - H * .03;
     this.panel.place({ yaw: this.sys.wm.baseYaw, pitch: this.sys.wm.basePitch - Math.atan(down / f), dist: Math.min(f * PX / s, this.sys.wm.R * .86) }, instant);
@@ -126,7 +126,7 @@ export class VirtualKeyboard {
 
   #toNative(e) {
     const f = this.field;
-    if (!(e.isTrusted || e.fromTouch)) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
+    if (this.sys.box.on || !(e.isTrusted || e.fromTouch)) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
     this.sys.nativeInput.open(f);
   }
 

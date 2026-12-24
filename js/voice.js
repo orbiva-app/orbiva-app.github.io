@@ -59,6 +59,7 @@ export class Voice {
     if ((m = t.match(/^(?:pesquis\w+|procur\w+|busc\w+|toc\w+|toqu\w+|coloc\w+|colo\w+|bot\w+|assistir|ver|quero ver|quero ouvir|ouvir)\s+(?:(?:por|pelo|pela|o|a|um|uma|os|as|videos? d[aeo]|videos?)\s+(?=\S))*(.+)/)) && !/^((em |na |no )?(tela cheia|modo cinema)|minha sala|sala virtual|mundo real)/.test(m[1]) && !(app(m[1]) && m[1].split(' ').length < 2)) {
       const play = /^(toc|toqu|coloc|colo|bot|assist|ver|quero|ouvir)/.test(t); let q = m[1].replace(/\s+(no|na|em|do) (questub|youtube|you tube|quest ub)$/, ''); sys.launch('questub'); setTimeout(() => qt.ask(q, { play }), 500); return play ? `Tocando ${q}` : `Pesquisando ${q}`;
     }
+    if (/\b(vr|v r|vi ar|ve erre) ?box\b|oculos|cardboard/.test(t)) { resume(); if (/sair|fechar|desligar|tirar/.test(t)) { sys.box.exit(true); return 'Saindo do VR Box'; } sys.box.open(); return 'Modo VR Box'; }
     if (/cinema|tela cheia/.test(t)) { if (/sair|fechar|tirar/.test(t)) { sys.setTheater(null); resume(); return 'Saindo do modo cinema'; } const w = sys.wm.get('questub'); if (!w || !qt.video) return 'Abra um vídeo primeiro'; resume(); sys.setTheater(w); return 'Modo cinema'; }
     if (/^(pausa|pausar|pause|parar|para|pare)\b/.test(t)) { qt.yt?.pauseVideo?.(); return 'Vídeo pausado'; }
     if (/^(continua|continuar|continue|play|da play|voltar a tocar|despausar)/.test(t)) { qt.yt?.playVideo?.(); return 'Continuando'; }

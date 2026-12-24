@@ -27,6 +27,7 @@ export class GyroscopeController {
     this.worldYaw = 0;          // rotação aplicada ao mundo
     this.worldYawGoal = 0;
     this.drift = 0;             // correção de rumo aprendida com a câmera (space.js)
+    this.ahead = 0;             // no óculos: quantos ms adiantar o giro, para a imagem não chegar atrasada ao olho
     this.sync = null;           // instante a mostrar, em ms: o do quadro de vídeo na tela
     this.ring = Array.from({ length: 96 }, () => ({ t: -1, q: new Quaternion() })); this.head = 0;
     this.free = { yaw: 0, pitch: 0, vYaw: 0, vPitch: 0 };
@@ -73,6 +74,13 @@ export class GyroscopeController {
     return null;
   }
 
+  /** Para onde a cabeça estará daqui a `ahead` ms, pelo giro dos últimos 45 ms. Parada, não adivinha nada: só tremeria. */
+  #guess() {
+    const g = this._g ??= new Quaternion(), d = this._d ??= new Quaternion(), s = this.ring[this.head]; if (s.t < 0 || performance.now() - s.t > 120 || !this.at(s.t - 45, g)) return this.raw;
+    d.copy(this.raw).multiply(g.invert()); if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w); const w = 2 * Math.acos(Math.min(1, d.w)) / .045, k = this.ahead / 45 * MathUtils.smoothstep(w, .1, .7);
+    return g.identity().slerp(d, k).multiply(this.raw);
+  }
+
   #yawOf(q) {
     // Perto da vertical, o vetor "frente" perde o rumo; o "cima" da tela ainda o tem.
     this._v.set(0, 0, -1).applyQuaternion(q);
@@ -101,11 +109,11 @@ export class GyroscopeController {
     const cam = this.camera;
     if (this.active) {
       // Corte adaptativo: parado filtra o tremor, em movimento segue sem atraso.
-      const speed = this.smooth.angleTo(this.raw) / Math.max(dt, .001);
+      const to = this.ahead ? this.#guess() : this.raw, speed = this.smooth.angleTo(to) / Math.max(dt, .001);
       const cutoff = MathUtils.lerp(14, 2.2, this.smoothing) + speed * MathUtils.lerp(14, 5, this.smoothing);
       // Com o passthrough medido, vale a pose exata do quadro na tela; senão, a mais nova, suavizada.
       if (this.sync && this.at(this.sync, this._q)) this.smooth.slerp(this._q, 1 - Math.exp(-dt * 90));
-      else this.smooth.slerp(this.raw, 1 - Math.exp(-2 * Math.PI * cutoff * dt * .5));
+      else this.smooth.slerp(to, 1 - Math.exp(-2 * Math.PI * cutoff * dt * .5));
       this.worldYaw += (this.worldYawGoal - this.worldYaw) * (1 - Math.exp(-11 * dt));
       cam.quaternion.setFromAxisAngle(Y_AXIS, this.worldYaw + this.drift).multiply(this.smooth);
     } else {

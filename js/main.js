@@ -22,9 +22,10 @@ import { createApps } from './apps.js';
 import { Tour, TOUR_VERSION } from './tour.js';
 import { Cinema } from './cinema.js';
 import { applySkin } from './skins.js';
+import { VrBox, BOX_DEFAULTS } from './vrbox.js';
 
 /** Apps que não encolhem o vídeo do Questub: ele mesmo, os que abrem por cima e os jogos, que o pausam. */
-const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
+const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'vrbox', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
 
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -36,7 +37,7 @@ const CAMERA_FOV = 64;
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
   eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
-  world: 'home', handStyle: 'quest', sparks: true, ambience: .5, rain: .85, sway: .6, skin: 'meianoite',
+  world: 'home', handStyle: 'quest', sparks: true, ambience: .5, rain: .85, sway: .6, skin: 'meianoite', ...BOX_DEFAULTS,
 };
 /** Cores do anel do portal que leva a cada lugar. */
 const GATE = { mr: [[.35, .75, 1], [.8, .95, 1]], home: [[1, .55, .15], [1, .85, .45]], space: [[.55, .3, 1], [.35, .7, 1]], sea: [[.1, .85, .8], [.4, 1, .75]], city: [[1, .25, .7], [.3, .75, 1]], snow: [[.6, .9, 1], [.35, 1, .7]], bed: [[1, .62, .28], [.45, .7, .95]] };
@@ -327,6 +328,7 @@ class Dock {
     m.setAttribute('aria-label', mr ? 'Ir para a sala virtual' : 'Ativar passthrough');
   }
   layout(instant) {
+    if (this.sys.box.on) { this.el.style.width = '1136px'; this.panel.place({ yaw: this.yaw ?? 0, pitch: (this.pitch ?? 0) - .52, dist: 1.62 }, instant); return; }      // no óculos ela fica embaixo: basta olhar para baixo
     const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 1136, hh = portrait ? 220 : 104;
     this.el.style.width = w + 'px';
     const s = Math.min((W - this.sys.view.inset * 2) * .9 / w, H * .21 / 104, .95);
@@ -338,8 +340,9 @@ class Dock {
   /** Abre na direção em que o usuário está olhando. */
   summon() {
     const { gyro, wm } = this.sys;
-    this.yaw = Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) < .35 ? wm.baseYaw : gyro.yaw;
+    this.yaw = Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) < (this.sys.box.on ? .8 : .35) ? wm.baseYaw : gyro.yaw;
     this.pitch = Math.abs(gyro.pitch - wm.basePitch) < .22 ? wm.basePitch : gyro.pitch;
+    if (this.sys.box.on) this.pitch = clamp(wm.basePitch, -1, 1);
     this.layout(!this.isOpen); this.panel.show(true);
   }
   hide() { this.panel.show(false); }
@@ -365,7 +368,7 @@ class HorizonSystem {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, stencil: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0, 0);
     this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
-    this.stage = new Stage($('spatial'));
+    this.stage = new Stage($('spatial')); this.box = new VrBox(this);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
@@ -387,7 +390,7 @@ class HorizonSystem {
     this.space = new RoomSpace(this);
     this.nativeInput = new NativeInput(this);
     this.keyboard = new VirtualKeyboard(this);
-    this.apps = createApps(this);
+    this.apps = createApps(this); this.apps.vrbox = this.box;
     this.dock = new Dock(this);
     this.cinema = new Cinema(this);                                  // antes da interação: no cinema, é quem recebe os toques
     this.interaction = new InteractionManager(this);
@@ -427,7 +430,7 @@ class HorizonSystem {
     this.door = new Gate(this); this.door.start(); this.install = new Install(); this.install.offer();
     // O mundo escolhido já fica pronto enquanto a pessoa lê: no clarão ele aparece inteiro.
     this.worldReady = new Promise(r => setTimeout(r, 1200)).then(() => (this.settings.world === 'home' ? this.renderer.compileAsync(this.scene, this.camera) : this.setWorld(this.settings.world, { enter: false }))).catch(() => {});
-    const btn = $('enter-btn');
+    const btn = $('enter-btn'), vb = h('button', { class: 'bt-install bt-box', html: icon('vr'), on: { click: () => { this.wantBox = true; btn.click(); } } }, 'Usar no VR Box'); $('boot-install').append(vb);
     btn.addEventListener('click', () => {
       btn.disabled = true; btn.firstElementChild.textContent = 'Preparando…'; this.install.entering = true; this.install.close();
       // As três permissões partem do mesmo toque, sem await no meio: o iOS exige.
@@ -451,8 +454,8 @@ class HorizonSystem {
     const dive = this.door.dive(() => this.#open());
     if (this.state.camera) this.startHands();
     await dive;
-    if (this.settings.tour < TOUR_VERSION) await this.tour.run();
-    this.recenter(true); this.dock.summon(); this.sound.play('menuOpen');
+    if (this.settings.tour < TOUR_VERSION && !this.wantBox) await this.tour.run();
+    this.recenter(true); this.dock.summon(); this.sound.play('menuOpen'); if (this.wantBox) this.box.setup();
     setTimeout(() => this.apps.questub.warm(), 900);
     if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
     if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
@@ -521,10 +524,10 @@ class HorizonSystem {
 
   /* ---- tela e campo de visão ---- */
   #listeners() {
-    const onResize = () => { this.#viewport(); this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); };
+    const onResize = () => { this.#viewport(); if (this.box.on) { this.view.f = this.box.f; this.#applyFocal(); } this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); };
     const settle = () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); };
     addEventListener('resize', settle);
-    new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - this.view.W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
+    new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - (this.box.on ? this.box.full : this.view).W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
     addEventListener('orientationchange', () => { setTimeout(onResize, 120); setTimeout(onResize, 420); });   // o iOS informa o tamanho antigo por um instante
     // Sair do app congela a câmera, o detector e, às vezes, a placa de vídeo. Na volta tudo recomeça limpo.
     const leave = () => { if (this.gone) return; this.gone = true; this.hands.sleep(); };
@@ -553,21 +556,23 @@ class HorizonSystem {
     const box = $('dim').getBoundingClientRect();
     v.W = Math.round(box.width) || innerWidth; v.H = Math.round(box.height) || innerHeight; const was = v.portrait; v.portrait = v.H > v.W;
     if (was && !v.portrait && this.settings?.autoHide && this.wm?.list.length) this.dock?.hide();      // deitou o iPhone com um app aberto: a Dock ficaria por cima dele
-    document.documentElement.classList.toggle('portrait', v.portrait);
+    document.documentElement.classList.toggle('portrait', v.portrait && !this.box.on);
     v.inset = $('safe').offsetWidth; v.top = $('safe').offsetHeight;     // recortes da tela do iPhone
     v.tight = v.portrait && v.H < 740;                                   // retrato com as barras do Safari: sem espaço para janela e Dock juntas
-    this.stage.setSize(v.W, v.H);
+    this.stage.setSize(v.W, v.H); if (this.box.on) this.box.view(v);
     this.#sizeCanvases();
   }
   #sizeCanvases() {
-    const { W, H } = this.view, dpr = Math.min(devicePixelRatio || 1, [1, 1.5, 2][this.level], this.state.dprCap || 9);
+    const { box } = this, { W, H } = box.on ? box.full : this.view, dpr = Math.min(devicePixelRatio || 1, (box.on ? [1.25, 2, 2.6] : [1, 1.5, 2])[this.level], this.state.dprCap || 9);
     this.renderer.setPixelRatio(dpr); this.renderer.setSize(W, H, false);
     this.handRenderer.resize(W, H, Math.min(devicePixelRatio || 1, this.level ? 2 : 1.25), this.camera.fov);
-    this.env.uPx.value = this.home.uPx.value = H * dpr / 720;
+    if (box.on) box.size(dpr);
+    this.env.uPx.value = this.home.uPx.value = box.on ? box.points(dpr) : H * dpr / 720;
     this.#applyFocal();
   }
   /** Em MR, a lente virtual imita a real para as janelas ficarem presas à sala. Em VR, abre mais. */
   #focalGoal() {
+    if (this.box.on) return this.box.f;
     const { W, H, portrait } = this.view;
     if (this.state.mode === 'mr') {
       const vw = this.video.videoWidth || (portrait ? 720 : 1280), vh = this.video.videoHeight || (portrait ? 1280 : 720);
@@ -581,8 +586,10 @@ class HorizonSystem {
     const { W, H, f } = this.view, fov = 2 * Math.atan(H / 2 / f) / DEG;
     this.camera.aspect = W / H; this.camera.fov = fov; this.camera.updateProjectionMatrix();
     this.handRenderer.setFov(W / H, fov);
-    Object.assign(this.hands.view, { W, H, f });
+    Object.assign(this.hands.view, { W, H, f, tan: this.box.on ? Math.tan(this.settings.cameraFov * DEG / 2) : 0 });
   }
+  /** Mede tudo de novo e arruma janelas, barra e teclado. */
+  refit() { this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); this.dock.layout(true); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); }
 
   /* ---- desempenho ---- */
   /** Limite de nitidez pedido por um jogo rápido: menos pontos na tela, mais quadros por segundo. */
@@ -618,8 +625,9 @@ class HorizonSystem {
     else {
       const vr = mode === 'vr';
       this.sound.play(vr ? 'toVR' : 'toMR'); this.sound.play('whoosh');
+      if (this.box.on) this.box.swap(() => { this.env.group.visible = this.state.mode === 'vr'; }); else {
       if (vr) this.env.group.visible = true;
-      this.#portal(vr, this.env.name).then(ok => { if (!ok) return; if (!vr) { this.env.group.visible = false; this.renderer.render(this.scene, this.camera); } c.style.clipPath = ''; });
+      this.#portal(vr, this.env.name).then(ok => { if (!ok) return; if (!vr) { this.env.group.visible = false; this.renderer.render(this.scene, this.camera); } c.style.clipPath = ''; }); }
     }
     this.dock.refresh();
     this.apps.onMode?.(mode);
@@ -634,7 +642,7 @@ class HorizonSystem {
   }
   /** Abre (ou fecha) o mundo por um círculo com borda de fogo. Resolve false se outra troca começou no meio. */
   #portal(open, to) {
-    this.gate?.done(false); const { W, H } = this.view, at = this.#hand(), R = Math.hypot(Math.max(at.x, W - at.x), Math.max(at.y, H - at.y)) + 30;
+    this.gate?.done(false); if (this.box.on) return this.box.fade(open); const { W, H } = this.view, at = this.#hand(), R = Math.hypot(Math.max(at.x, W - at.x), Math.max(at.y, H - at.y)) + 30;
     return new Promise(done => { this.gate = { ...at, R, open, t: 0, done, colors: GATE[open ? to : 'mr'] }; this.#gate(0); });
   }
   #gate(dt) {
@@ -676,12 +684,13 @@ class HorizonSystem {
 
   /* ---- menu, recentrar, avisos ---- */
   toggleMenu() {
-    if (this.tour.active) return;
+    if (this.tour.active || (this.box.on && !this.box.settled)) return;
     if (this.dock.isOpen) { this.dock.hide(); this.sound.play('menuClose'); }
     else { this.dock.summon(); this.sound.play('menuOpen'); }
   }
   /** el: o ícone tocado, de onde a janela vai nascer. */
   launch(id, el = this.dock?.icons[id]) {
+    if (this.box.on && id === 'scan') return this.toast('Escaneie fora do óculos', 'Saia do modo VR Box, escaneie a sala com o celular na mão e volte.', 'scan');
     this.keyboard.close(); this.origin = this.#originOf(id, el);
     if (!STAYS.has(id)) this.apps.questub.tuck();                    // o vídeo que está tocando vira miniatura no canto
     this.apps.launch(id);
@@ -697,8 +706,10 @@ class HorizonSystem {
   windowOpened() {
     // A janela nasce onde a pessoa está olhando, não onde o iPhone estava ao entrar.
     const { gyro, wm } = this;
-    if (!this.state.theater && (Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3)) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));
-    if (this.view.tight || (this.settings.autoHide && !this.view.portrait)) setTimeout(() => this.dock.hide(), 260);
+    // No óculos quem abre está olhando para a barra, lá embaixo: a janela nasce na altura de sempre.
+    if (this.box.on) { const y = this.dock.yaw ?? wm.baseYaw; if (!this.state.theater && Math.abs(wrapPi(y - wm.baseYaw)) > .6) wm.recenter(y, wm.basePitch); }
+    else if (!this.state.theater && (Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3)) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));
+    if (!this.box.on && (this.view.tight || (this.settings.autoHide && !this.view.portrait))) setTimeout(() => this.dock.hide(), 260);
   }
   recenter(silent = false) {
     const pitch = this.gyro.active ? clamp(this.gyro.pitch, -1, 1) : 0, fixed = this.space.anchored;
@@ -733,6 +744,10 @@ class HorizonSystem {
   }
 
   /* ---- geometria da tela ---- */
+  /** Da vista para os pixels da tela (getBoundingClientRect) e do quadro de avisos. Só no VR Box são coisas diferentes. */
+  toScreen(x, y, el) { return this.box.on ? this.box.screen(x, y, el) : { x, y }; }
+  toHud(x, y) { return this.box.on ? this.box.hud(x, y) : { x, y }; }
+  get hudSize() { return this.box.on ? this.box.full : this.view; }
   rayFrom(x, y, out = this._ray) {
     const { W, H, f } = this.view;
     out.origin.copy(this.camera.position);
@@ -765,8 +780,8 @@ class HorizonSystem {
     this.gyro.update(dt);
     this.space.update(dt);
     this.camera.updateMatrixWorld();
-    this.hands.update(dt, now);
-    this.interaction.update(dt);
+    this.hands.update(dt, now); const box = this.box.on ? this.box : null; box?.update(dt, now);
+    this.interaction.update(dt); box?.aim();
     for (const fn of this.updaters) fn(dt, now);
     this.cinema.update(dt); this.#gate(dt);
     this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true);
@@ -775,10 +790,10 @@ class HorizonSystem {
 
     if (!this.state.game) {
       this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt);
-      this.stage.render(this.cssScene, this.camera, this.view.f);
+      this.stage.render(this.cssScene, this.camera, this.view.f, box?.on ? box.eyes : null);
     }
-    this.renderer.render(this.scene, this.camera);
-    const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(see ? this.hands.hands : [], this.view, !this.state.gameCapture);
+    if (box?.on) box.draw(); else this.renderer.render(this.scene, this.camera);
+    const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(box?.on ? [...(see ? this.hands.hands : []), box.gaze] : see ? this.hands.hands : [], this.view, !this.state.gameCapture, box?.on ? box.lens : null);
   }
 }
 

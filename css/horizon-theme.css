@@ -782,3 +782,26 @@ body.touring #toasts, body.touring #hud { visibility: hidden; }
 .gcard { position: absolute; left: calc(var(--safe-l) + 16px); top: calc(var(--safe-t) + 16px); width: min(270px, 40vw); padding: 14px 18px; border-radius: 22px; color: #fff; font-size: 14px; line-height: 1.4; background: rgba(8, 13, 24, .76); border: 1px solid rgba(255, 255, 255, .16); opacity: 0; transform: translateX(-20px); transition: opacity .3s, transform .4s var(--ease); } .gcard.show { opacity: 1; transform: none; } .gcard b { display: block; font-size: 21px; margin-bottom: 4px; } .gcard span { display: block; color: rgba(225, 235, 250, .82); }
 .gtable { position: absolute; left: 50%; top: calc(var(--safe-t) + 12px); transform: translateX(-50%); display: flex; gap: 3px; font-size: 12.5px; font-weight: 700; color: #fff; } .gtable div { min-width: 40px; padding: 4px 3px; border-radius: 8px; text-align: center; background: rgba(8, 13, 24, .72); } .gtable div.on { box-shadow: 0 0 0 2px #7fd0ff; } .gtable small { display: block; min-height: 15px; font-size: 11.5px; color: #a8d8ff; } .portrait .gtable { top: calc(var(--safe-t) + 74px); } .portrait .gtable div { min-width: 32px; }
 .garrow { position: absolute; left: 0; top: 0; width: 0; height: 0; margin: -13px; border: 13px solid transparent; border-left: 20px solid #c58bff; filter: drop-shadow(0 0 7px #8c3cff); }
+
+/* ---- modo VR Box: um olho em cada metade da tela ---- */
+.box-pane { position: fixed; top: 0; width: 50%; height: 100%; overflow: hidden; pointer-events: none; }
+#spatial-r { left: 50%; z-index: 3; } #flat-l { left: 0; z-index: 7; } #flat-r { left: 50%; z-index: 7; }
+html.box #spatial { width: 50%; } html.box .skin-wave { display: none; } html.box #board, html.box .box-pane > * { backface-visibility: hidden; }
+html.box .sheet { background: none; pointer-events: none; padding: 14px 16px; } html.box .sheet-card { pointer-events: auto; }
+/* O vidro fosco dobraria de preço com duas imagens. */
+html.box :is(.panel, .dock-seg, .vk-seg) { -webkit-backdrop-filter: none; backdrop-filter: none; background-color: rgba(20, 25, 35, .95); }
+.qt-two { overflow: hidden; background: #000; transform-origin: 0 0; } /* Menor e ampliado: o YouTube escolhe a qualidade pelo tamanho, e dois vídeos na máxima pesam na internet. */
+.qt-two iframe { width: 62.5%; height: 62.5%; transform: scale(1.6); transform-origin: 0 0; border: 0; display: block; transition: opacity .25s; } .qt-two.out iframe { opacity: 0; }
+#box-guard { position: fixed; inset: 0; z-index: 70; touch-action: none; }
+.box-line { position: absolute; left: 50%; bottom: 0; width: 2px; height: 34px; margin-left: -1px; background: rgba(255, 255, 255, .6); pointer-events: none; }
+.box-x { position: absolute; left: 50%; top: 4px; width: 38px; height: 38px; margin-left: -19px; border-radius: 50%; display: grid; place-items: center; font-size: 19px; color: rgba(255, 255, 255, .8); background: rgba(40, 46, 60, .55); }
+.box-turn { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 30px; text-align: center; color: #fff; background: #060912; } .box-turn[hidden] { display: none; }
+.box-turn > span { font-size: 76px; color: var(--accent-hi); } .box-turn b { font-size: 25px; } .box-turn small { max-width: 300px; font-size: 16px; line-height: 1.45; color: var(--muted); } .box-turn .btn { margin-top: 14px; }
+.box-msg { position: absolute; left: 50%; top: 50%; z-index: 30; display: grid; gap: 6px; justify-items: center; width: max-content; padding: 24px 36px; border-radius: 30px; color: #fff; background: rgba(14, 18, 28, .92); border: 1px solid var(--stroke); transform: translate(-50%, -50%) scale(.94); opacity: 0; transition: opacity .35s, transform .45s var(--ease); }
+.box-msg.show { opacity: 1; transform: translate(-50%, -50%); } .box-msg b { font-size: 27px; } .box-msg span { font-size: 19px; color: var(--muted); }
+.box-card .box-steps { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 10px; color: #fff; font-size: 16px; } .box-steps li { display: flex; gap: 13px; align-items: center; } .box-steps small, .box-row small { display: block; margin-top: 1px; font-size: 13.5px; color: var(--muted); }
+.box-steps b { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 15px; background: var(--well-hi); }
+.box-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; font-size: 16px; font-weight: 600; } .box-row small { font-weight: 400; } .sheet-card .box-note { margin: 2px 0 12px; font-size: 14px; }
+.box-ends { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 0 4px; } .box-ends .btn { flex: 1 1 auto; }
+#boot-install { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: center; } @media (orientation: landscape) and (max-height: 560px) { #boot-install { justify-content: flex-start; } .box-card .box-steps { grid-template-columns: repeat(3, 1fr); font-size: 14.5px; } .box-steps li { align-items: flex-start; gap: 9px; } .box-steps small { font-size: 12.5px; } }
+html.box #hint { left: 50%; top: auto; bottom: 16%; width: max-content; max-width: 560px; font-size: 18px; transform: translate(-50%, 14px); } html.box #hint.show { transform: translateX(-50%); }

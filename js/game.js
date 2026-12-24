@@ -84,7 +84,7 @@ export class Game {
   }
   banner(text, sub = '') { const b = this.el.banner; b.textContent = text; if (sub) b.append(h('small', { text: sub })); b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
   /** Texto que sobe a partir de um ponto do mundo. */
-  float(world, text, cls = '') { const s = this.sys.project(world); if (!s.front) return; const n = this.nums[this.num++ % this.nums.length]; n.t = 1; n.x = s.x + rand(-10, 10); n.y = s.y - 16; n.e.textContent = text; n.e.className = 'ah-dmg ' + cls; }
+  float(world, text, cls = '') { const s = this.sys.project(world); if (!s.front) return; const n = this.nums[this.num++ % this.nums.length], q = this.sys.toHud(s.x, s.y); n.t = 1; n.x = q.x + rand(-10, 10); n.y = q.y - 16; n.e.textContent = text; n.e.className = 'ah-dmg ' + cls; }
   pan(v) { return clamp(this.sys.project(v).cx / 3, -1, 1); }
 
   /* ---- entrada ---- */

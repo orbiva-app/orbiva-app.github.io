@@ -10,6 +10,7 @@
  * A câmera traseira vê a cena em primeira pessoa, então X nunca é espelhado.
  */
 import * as THREE from 'three';
+import { unbend, IPD_M, K1, K2 } from './lens.js';
 
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
@@ -502,8 +503,9 @@ export class HandState {
     const vx = (s[15] + s[27]) / 2 - s[0], vy = (s[16] + s[28]) / 2 - s[1];
     this.aim.x = vx; this.aim.y = vy;
     let cx = ((s[15] + s[6]) / 2 + vx * 1.4) * U, cy = ((s[16] + s[7]) / 2 + vy * 1.4) * U;
-    cx = view.W / 2 + (cx - view.W / 2) * 1.16;
-    cy = view.H / 2 + (cy - view.H / 2) * 1.16;
+    const gain = view.tan ? 1.4 : 1.16;                            // no VR Box a câmera vê menos que o olho: a mira anda um pouco mais que a mão
+    cx = view.W / 2 + (cx - view.W / 2) * gain;
+    cy = view.H / 2 + (cy - view.H / 2) * gain;
     this.fCursor.filter([cx / U, cy / U], now / 1000, this._c ??= new Float32Array(2));
     cx = this._c[0] * U; cy = this._c[1] * U;
 
@@ -593,7 +595,7 @@ export class HandTracker {
     if (!this.enabled || this.locked) return;
     const { W, H } = this.view, U = Math.max(W, H);
     const vw = this.video.videoWidth || W, vh = this.video.videoHeight || H;
-    const scale = Math.max(W / vw, H / vh);                     // mesmo corte do object-fit: cover
+    const { f, tan } = this.view, scale = tan ? 2 * f * tan / Math.max(vw, vh) : Math.max(W / vw, H / vh);     // mesmo corte do object-fit: cover; no VR Box, a mão fica no ângulo em que está de verdade
     const ox = (vw * scale - W) / 2, oy = (vh * scale - H) / 2;
     const map = (p, out, o) => {
       out[o] = (p.x * vw * scale - ox) / U;
@@ -687,11 +689,20 @@ const FADE = [.05, .3, .6, .8, 1, .62, .78, .9, 1, .62, .78, .9, .96, .6, .76, .
 /** Placas entre os ossos: sem elas sobram frestas na palma e na base dos dedos. */
 const SKIN = [[0, 1, 5], [0, 5, 9], [0, 9, 13], [0, 13, 17], [1, 25, 5], [5, 9, 22], [5, 22, 21], [9, 13, 23], [9, 23, 22], [13, 17, 24], [13, 24, 23]];
 const GIRTH = [.0135, .0125, .0113, .0098, .0082, .0116, .0095, .008, .007, .0117, .0096, .0081, .0071, .0111, .0091, .0077, .0067, .0107, .0082, .0068, .006, .0086, .0086, .0082, .0074, .0112];
-const SKIN_VERT = /* glsl */`
+/** Projeção de um ponto do espaço da cabeça. uEye: [desvio do olho, curva da lente, 0, 1 no VR Box]; uDeep afasta sem mudar o tamanho visto. */
+const EYE = /* glsl */`uniform vec4 uEye; uniform float uDeep;
+  vec4 eye(vec3 p) {
+    if (uEye.w > .5) {
+      p *= uDeep; p.x -= uEye.x; float R = length(p.xy) / max(-p.z, 1e-4), c1 = uEye.y * ${K1.toFixed(3)}, c2 = uEye.y * ${K2.toFixed(3)};
+      if (R > 1e-4) { float r = R / (1. + c1 * R * R * .7); for (int i = 0; i < 4; i++) { float q = r * r; r -= (r * (1. + c1 * q + c2 * q * q) - R) / (1. + 3. * c1 * q + 5. * c2 * q * q); } p.xy *= r / R; }
+    }
+    return projectionMatrix * vec4(p, 1.);
+  }`;
+const SKIN_VERT = /* glsl */`${EYE}
   attribute vec3 aN; attribute float aFade; uniform float uInflate; varying vec3 vN, vPos; varying float vF, vT;
-  void main() { vT = .3; vN = aN; vF = aFade; vPos = position + aN * uInflate; gl_Position = projectionMatrix * vec4(vPos, 1.); }`;
+  void main() { vT = .3; vN = aN; vF = aFade; vPos = position + aN * uInflate; gl_Position = eye(vPos); }`;
 
-const CAPSULE_VERT = /* glsl */`
+const CAPSULE_VERT = /* glsl */`${EYE}
   attribute float aT;
   attribute vec3 iA, iB;
   attribute vec4 iP;
@@ -705,7 +716,7 @@ const CAPSULE_VERT = /* glsl */`
     vec3 n = position.x * u + position.y * ax + position.z * w;
     vPos = mix(iA, iB, aT) + n * (mix(iP.x, iP.y, aT) + uInflate);
     vN = n; vF = mix(iP.z, iP.w, aT);
-    gl_Position = projectionMatrix * vec4(vPos, 1.);
+    gl_Position = eye(vPos);
   }`;
 
 function capsuleGeometry(rings = 4, seg = 12) {
@@ -758,13 +769,13 @@ const BODY = /* glsl */`
 
 /** Faíscas e anel do portal, no espaço da câmera, por cima de tudo. */
 class Sparks {
-  constructor(scene, n = 420) {
+  constructor(scene, uEye, n = 420) {
     this.n = n; this.i = 0; this.live = 0; this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.c = new Float32Array(n * 3); this.a = new Float32Array(n * 2); this.t = new Float32Array(n * 2);
     const g = new THREE.BufferGeometry(), at = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s).setUsage(THREE.DynamicDrawUsage)); at('position', this.p, 3); at('aC', this.c, 3); at('aA', this.a, 2);
     this.uPx = { value: 600 };
     this.mesh = new THREE.Points(g, new THREE.ShaderMaterial({
-      uniforms: { uPx: this.uPx }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: 'attribute vec3 aC; attribute vec2 aA; uniform float uPx; varying vec4 vC; void main(){ vC = vec4(aC, aA.x); gl_PointSize = aA.x > 0. ? min(40., aA.y * uPx / max(.05, -position.z)) : 0.; gl_Position = projectionMatrix * vec4(position, 1.); }',
+      uniforms: { uPx: this.uPx, uEye, uDeep: this.uDeep = { value: 1 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: EYE + 'attribute vec3 aC; attribute vec2 aA; uniform float uPx; varying vec4 vC; void main(){ vC = vec4(aC, aA.x); gl_PointSize = aA.x > 0. ? min(40., aA.y * uPx / max(.05, -position.z)) : 0.; gl_Position = eye(position); }',
       fragmentShader: 'varying vec4 vC; void main(){ float d = length(gl_PointCoord - .5) * 2., g = pow(max(0., 1. - d), 1.9); gl_FragColor = vec4(mix(vC.rgb, vec3(1.), g * .8), g * vC.a); }',
     }));
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 15; scene.add(this.mesh);
@@ -787,8 +798,9 @@ export class HandRenderer {
     this.canvas = canvas;
     this.shown = true;
     this.uStyle = { value: 0 }; this.uTime = { value: 0 }; this.lines = { line: { value: new THREE.Vector3() }, pinch: { value: new THREE.Vector3() }, glow: { value: new THREE.Vector3() } }; this.setStyle('quest');
-    this.models = { left: this.#build(0), right: this.#build(1) };
-    this.fx = new Sparks(this.scene); this.sparks = true; this.was = {}; this.last = 0;
+    this.uEye = { value: new THREE.Vector4(0, 0, 0, 0) }; this.uNear = { value: 1 }; this.eyes = null;
+    this.models = { left: this.#build(0), right: this.#build(1), gaze: this.#build(2, true) };
+    this.fx = new Sparks(this.scene, this.uEye); this.sparks = true; this.was = {}; this.last = 0;
     // Anel de fogo do portal: um retângulo do tamanho da tela, só desenhado durante a troca de ambiente.
     this.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       uniforms: { uC: { value: new THREE.Vector2() }, uR: { value: 0 }, uK: { value: 0 }, uTime: this.uTime, uSize: { value: new THREE.Vector2(1, 1) }, uA: { value: new THREE.Vector3(1, .55, .15) }, uB: { value: new THREE.Vector3(.3, .7, 1) } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -810,11 +822,12 @@ export class HandRenderer {
   setTint(t, sparks) { this.tint = t; this.tintSparks = sparks; this.setStyle(this.styleName); }
   /** Anel do portal em (x, y), raio r em pixels; k vai de 0 a 1. null apaga. */
   portal(o, view) {
-    this.ring.visible = !!o; if (!o) return; const u = this.ring.material.uniforms; u.uC.value.set(o.x, o.y); u.uR.value = o.r; u.uK.value = o.k; u.uSize.value.set(view.W, view.H); if (o.colors) { u.uA.value.fromArray(o.colors[0]); u.uB.value.fromArray(o.colors[1]); }
+    if (this.eyes) o = null; this.ring.visible = !!o; if (!o) return; const u = this.ring.material.uniforms; u.uC.value.set(o.x, o.y); u.uR.value = o.r; u.uK.value = o.k; u.uSize.value.set(view.W, view.H); if (o.colors) { u.uA.value.fromArray(o.colors[0]); u.uB.value.fromArray(o.colors[1]); }
     for (let i = 0; i < 7; i++) { const a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a), x = (o.x + c * o.r - view.W / 2) / view.f, y = -(o.y + s * o.r - view.H / 2) / view.f, k = .35 + Math.random() * .7; this.fx.emit(x, y, -1, -s * k + c * .2, -c * k - s * .2, 0, (o.colors || STYLES.robot.sparks)[i % 2], .02, .55); }
   }
 
-  #build(order) {
+  /** only: só a mira, sem mão (a do olhar, no VR Box). */
+  #build(order, only = false) {
     const geo = capsuleGeometry(), n = BONES.length;
     const A = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
     const B = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
@@ -829,10 +842,10 @@ export class HandRenderer {
     SKIN.forEach((t, i) => t.forEach((a, j) => { sf[i * 6 + j] = sf[i * 6 + 3 + j] = FADE[a]; }));
     skin.setAttribute('position', sp); skin.setAttribute('aN', sn); skin.setAttribute('aFade', new THREE.BufferAttribute(sf, 1));
 
-    const group = new THREE.Group(), uAlpha = { value: 0 }, uPinch = { value: 0 };
+    const group = new THREE.Group(), uAlpha = { value: 0 }, uPinch = { value: 0 }, uDeep = { value: 1 }, { uEye, uNear } = this;
     const add = (inflate, frag, opts, ro) => {
       const m = new THREE.ShaderMaterial({
-        uniforms: { uInflate: { value: inflate }, uAlpha, uPinch, uStyle: this.uStyle, uTime: this.uTime, uLine: this.lines.line, uLine2: this.lines.pinch, uGlow: this.lines.glow }, vertexShader: CAPSULE_VERT,
+        uniforms: { uEye, uDeep, uInflate: { value: inflate }, uAlpha, uPinch, uStyle: this.uStyle, uTime: this.uTime, uLine: this.lines.line, uLine2: this.lines.pinch, uGlow: this.lines.glow }, vertexShader: CAPSULE_VERT,
         fragmentShader: `varying vec3 vN, vPos; varying float vF, vT; uniform float uAlpha, uPinch, uTime; uniform int uStyle; uniform vec3 uLine, uLine2, uGlow; ${frag.includes('void main') ? frag : `void main(){ ${frag} }`}`,
         transparent: true, ...opts,
       });
@@ -852,8 +865,8 @@ export class HandRenderer {
     const quad = new THREE.PlaneGeometry(1, 1);
     const glow = () => {
       const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({
-        uniforms: { uA: { value: 0 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+        uniforms: { uA: { value: 0 }, uEye, uDeep }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+        vertexShader: EYE + 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = eye((modelViewMatrix * vec4(position, 1.)).xyz); }',
         fragmentShader: 'varying vec2 vUv; uniform float uA; void main(){ float d = length(vUv - .5) * 2.; float g = pow(max(0., 1. - d), 2.4); gl_FragColor = vec4(mix(vec3(.3, .75, 1.), vec3(1.), g), g * uA); }',
       }));
       m.renderOrder = 12; m.frustumCulled = false; group.add(m);
@@ -867,8 +880,8 @@ export class HandRenderer {
     rayGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 0, 1, 1], 2));
     rayGeo.setIndex([0, 1, 2, 2, 1, 3]);
     const ray = new THREE.Mesh(rayGeo, new THREE.ShaderMaterial({
-      uniforms: { uAlpha, uPinch }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * vec4(position, 1.); }',
+      uniforms: { uAlpha, uPinch, uEye, uDeep: uNear }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: EYE + 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = eye(position); }',
       fragmentShader: `varying vec2 vUv; uniform float uAlpha, uPinch; void main(){
         float edge = 1. - abs(vUv.y - .5) * 2.; float along = smoothstep(0., .25, vUv.x) * mix(1., .25, smoothstep(.55, 1., vUv.x));
         gl_FragColor = vec4(mix(vec3(1.), vec3(.35, .72, 1.), uPinch), edge * along * (.5 + uPinch * .45) * uAlpha); }`,
@@ -876,9 +889,9 @@ export class HandRenderer {
     ray.frustumCulled = false; ray.renderOrder = 13; group.add(ray);
 
     const cursor = new THREE.Mesh(quad, new THREE.ShaderMaterial({
-      uniforms: { uAlpha, uPinch, uPress: { value: 0 }, uHold: { value: 0 }, uHot: { value: 0 }, uPing: { value: 0 } },
+      uniforms: { uEye, uDeep: uNear, uAlpha, uPinch, uPress: { value: 0 }, uHold: { value: 0 }, uHot: { value: 0 }, uPing: { value: 0 } },
       transparent: true, depthTest: false, depthWrite: false,
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      vertexShader: EYE + 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = eye((modelViewMatrix * vec4(position, 1.)).xyz); }',
       fragmentShader: /* glsl */`
         varying vec2 vUv; uniform float uAlpha, uPinch, uPress, uHold, uHot, uPing;
         float ring(float d, float r, float w) { return smoothstep(w + .025, w - .025, abs(d - r)); }
@@ -902,8 +915,9 @@ export class HandRenderer {
     }));
     cursor.frustumCulled = false; cursor.renderOrder = 14; group.add(cursor);
 
+    if (only) for (const x of group.children) x.visible = x === cursor;
     this.scene.add(group);
-    return { group, A, B, sp, sn, uAlpha, uPinch, tips, ray, rayPos, cursor };
+    return { group, A, B, sp, sn, uAlpha, uPinch, uDeep, tips, ray, rayPos, cursor, only };
   }
 
   resize(W, H, dpr, vFovDeg) {
@@ -915,10 +929,12 @@ export class HandRenderer {
     this.camera.aspect = aspect; this.camera.fov = vFovDeg; this.camera.updateProjectionMatrix();
   }
 
-  render(hands, view, pointerEnabled) {
+  /** eyes: os dois olhos do VR Box ({ eyes, W, H, far, spot }); null desenha uma vez só. */
+  render(hands, view, pointerEnabled, box = null) {
     const now = performance.now(), dt = Math.min(.05, (now - this.last) / 1000); this.last = now; this.uTime.value = (now / 1000) % 1000;
+    this.eyes = box; const seen = new Set(hands.map(h => h.side));
     for (const h of hands) {
-      const c = h.cam, on = h.pinching && h.visible;
+      if (h.gaze) continue; const c = h.cam, on = h.pinching && h.visible;
       if (on && !this.was[h.side] && this.sparks) this.fx.burst((c[12] + c[24]) / 2, (c[13] + c[25]) / 2, (c[14] + c[26]) / 2, this.style.sparks, 20, .30, .0052, .5);
       this.was[h.side] = on;
     }
@@ -926,9 +942,20 @@ export class HandRenderer {
     const any = hands.some(h => h.alpha > .01) || this.fx.live > 0 || this.ring.visible;
     if (any !== this.shown) { this.shown = any; this.canvas.style.visibility = any ? 'visible' : 'hidden'; }
     if (!any) return;
-    if (!hands.length) for (const m of Object.values(this.models)) m.group.visible = false;
+    for (const k in this.models) if (!seen.has(k)) this.models[k].group.visible = false;
     for (const h of hands) this.#pose(this.models[h.side], h, view, pointerEnabled);
-    this.renderer.render(this.scene, this.camera);
+    if (!box) { if (this.uEye.value.w) { this.uEye.value.set(0, 0, 0, 0); this.renderer.setScissorTest(false); } this.renderer.render(this.scene, this.camera); return; }
+    const R = this.renderer, { W, H } = box, half = W / 2, P = this.camera.projectionMatrix, n0 = .02; R.setScissorTest(true);
+    box.eyes.forEach((E, n) => {
+      P.makePerspective(-E.cx / E.f * n0, (half - E.cx) / E.f * n0, H / 2 / E.f * n0, -H / 2 / E.f * n0, n0, 30); this.camera.projectionMatrixInverse.copy(P).invert(); this.uEye.value.set(E.side * IPD_M / 2, E.curve, 0, 1);
+      for (const h of hands) this.#aimAt(this.models[h.side], h, view, box, n);
+      R.setViewport(n * half, 0, half, H); R.setScissor(n * half, 0, half, H); R.render(this.scene, this.camera);
+    });
+  }
+  /** No VR Box a mira precisa cair, em cada olho, no mesmo ponto do painel que o HTML desenhou ali. */
+  #aimAt(m, h, view, box, n) {
+    if (!m.cursor.visible || !m.to) return; const E = box.eyes[n], D = -m.to.z, s = E.side * IPD_M / 2, q = box.spot(m.to, h.hitObj, n), k = unbend(q.x * q.x + q.y * q.y, E.curve);
+    this.#pointer(m, view, q.x * k * D + s, -q.y * k * D, D);
   }
 
   /** Estica as placas de pele entre os ossos. Normais somadas por ponto, para a palma sair lisa e não facetada. */
@@ -948,7 +975,7 @@ export class HandRenderer {
 
   #pose(m, h, view, pointerEnabled) {
     m.group.visible = h.alpha > .01;
-    if (!m.group.visible) return;
+    if (!m.group.visible) return; if (m.only) { this.#mark(m, h, view, pointerEnabled); return; }
     const c = this._c ??= new Float32Array(FADE.length * 3); c.set(h.cam); EXTRA.forEach(([a, b, k], i) => { for (let x = 0; x < 3; x++) c[63 + i * 3 + x] = c[a * 3 + x] + (c[b * 3 + x] - c[a * 3 + x]) * k; });
     BONES.forEach(([a, b], i) => {
       m.A.array.set(c.subarray(a * 3, a * 3 + 3), i * 3);
@@ -957,35 +984,43 @@ export class HandRenderer {
     m.A.needsUpdate = m.B.needsUpdate = true; this.#skin(m, c);
     m.uAlpha.value = h.alpha; m.uPinch.value += (h.strength - m.uPinch.value) * .45;
 
+    // Sobre a imagem plana da sala, a luva vai para a mesma distância dela; no mundo virtual fica onde a mão está.
+    m.uDeep.value = this.eyes?.flat ? this.eyes.far / Math.max(.05, -c[27 + 2]) : 1; this.fx.uDeep.value = m.uDeep.value;
     [4, 8].forEach((id, i) => {
       const t = m.tips[i], s = .036 + h.strength * .026;
       t.position.set(c[id * 3], c[id * 3 + 1], c[id * 3 + 2]); t.scale.setScalar(s);
       t.material.uniforms.uA.value = (.5 + h.strength * .5) * h.alpha;
     });
 
-    const show = pointerEnabled && h.pointing;
-    m.ray.visible = m.cursor.visible = show;
+    this.#mark(m, h, view, pointerEnabled);
+  }
+
+  /** Mira e raio. */
+  #mark(m, h, view, pointerEnabled) {
+    const show = pointerEnabled && h.pointing || !!h.gaze, c = m.only ? null : this._c; if (m.only) m.uAlpha.value = h.alpha;
+    m.ray.visible = show && !m.only; m.cursor.visible = show;
     if (!show) return;
     // Perto de um botão, a mira encosta nele: o que se vê é exatamente o que será clicado.
     const want = h.snap && !h.pinching ? h.snap : null;
     if (!h.pinching) { h.snapX += ((want ? want.x - h.cursor.x : 0) - h.snapX) * .4; h.snapY += ((want ? want.y - h.cursor.y : 0) - h.snapY) * .4; }
     const D = h.hitDist, ex = (h.cursor.x + h.snapX - view.W / 2) / view.f * D, ey = -(h.cursor.y + h.snapY - view.H / 2) / view.f * D;
-    const sx = (c[12] + c[24]) / 2, sy = (c[13] + c[25]) / 2, sz = (c[14] + c[26]) / 2;
-
-    // Fita voltada para a câmera, com a mesma largura em pixels nas duas pontas.
-    const p1x = -sx / sz, p1y = -sy / sz, p2x = ex / D, p2y = ey / D;
-    let nx = -(p2y - p1y), ny = p2x - p1x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
-    const w1 = 1.5 / view.f * -sz, w2 = 1.1 / view.f * D, a = m.rayPos.array;
-    a.set([sx + nx * w1, sy + ny * w1, sz, sx - nx * w1, sy - ny * w1, sz, ex + nx * w2, ey + ny * w2, -D, ex - nx * w2, ey - ny * w2, -D]);
-    m.rayPos.needsUpdate = true;
-
-    m.cursor.position.set(ex, ey, -D);
-    m.cursor.scale.setScalar(46 / view.f * D);
+    (m.to ??= new THREE.Vector3()).set(ex, ey, -D); if (c) (m.from ??= new THREE.Vector3()).set(c[12] + c[24], c[13] + c[25], c[14] + c[26]).multiplyScalar(.5 * m.uDeep.value);
+    if (!this.eyes) this.#pointer(m, view, ex, ey, D);
     const u = m.cursor.material.uniforms;
     u.uPress.value += ((h.pinching ? 1 : 0) - u.uPress.value) * .5;
     u.uHot.value += ((h.hot ? 1 : 0) - u.uHot.value) * .3;
     u.uHold.value = Math.max(h.hold, h.palmProgress);
     h.ping *= .88; if (h.ping < .02) h.ping = 0; u.uPing.value = h.ping;
+  }
+  #pointer(m, view, ex, ey, D) {
+    m.cursor.position.set(ex, ey, -D); m.cursor.scale.setScalar((this.eyes ? 27 : 46) / view.f * D); if (m.only) return; const { x: sx, y: sy, z: sz } = m.from;
+
+    // Fita voltada para a câmera, com a mesma largura em pixels nas duas pontas.
+    const p1x = -sx / sz, p1y = -sy / sz, p2x = ex / D, p2y = ey / D;
+    let nx = -(p2y - p1y), ny = p2x - p1x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    const thin = this.eyes ? .7 : 1, w1 = 1.5 * thin / view.f * -sz, w2 = 1.1 * thin / view.f * D, a = m.rayPos.array;
+    a.set([sx + nx * w1, sy + ny * w1, sz, sx - nx * w1, sy - ny * w1, sz, ex + nx * w2, ey + ny * w2, -D, ex - nx * w2, ey - ny * w2, -D]);
+    m.rayPos.needsUpdate = true;
   }
 }
 

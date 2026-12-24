@@ -286,6 +286,39 @@ const loadYT = () => ytReady ??= new Promise((ok, fail) => {
   document.head.append(s);
 });
 
+/**
+ * O vídeo no olho direito (VR Box): um segundo player, sempre mudo, que persegue o primeiro.
+ * Atraso de até 3 s se corrige mudando a velocidade; maior, pulando para o ponto certo.
+ */
+class SecondPlayer {
+  constructor(q) { this.q = q; this.slot = h('div'); this.el = h('div', { class: 'qt-two' }, this.slot); this.t = this.hold = 0; this.lead = .25; }
+  sync(now) {
+    const { q } = this, v = q.video, main = q.yt; if (now - this.t < 250 || !v || !q.started || !main?.getCurrentTime || !this.el.isConnected) return; this.t = now;
+    const { PLAYING, PAUSED, BUFFERING } = window.YT.PlayerState;
+    if (!this.yt) {
+      this.id = v.id;
+      this.yt = new window.YT.Player(this.slot, { width: '100%', height: '100%', videoId: v.id, playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, disablekb: 1, start: Math.floor(main.getCurrentTime()), origin: location.origin }, events: { onReady: () => { this.ok = true; this.yt.mute(); this.yt.playVideo(); } } });
+      const f = this.yt.getIframe?.(); if (f) { f.allow = 'autoplay; encrypted-media'; f.referrerPolicy = 'strict-origin-when-cross-origin'; f.tabIndex = -1; } return;
+    }
+    if (!this.ok) return; const yt = this.yt; if (this.id !== v.id) { this.id = v.id; this.#show(false); yt.mute(); yt.loadVideoById(v.id); this.hold = now + 1500; this.stuck = 0; return; }
+    const a = main.getPlayerState(), b = yt.getPlayerState(), at = main.getCurrentTime(), late = at - yt.getCurrentTime(), far = Math.abs(late); this.late = late;
+    if (a === PAUSED) { this.stuck = 0; if (b === PLAYING || b === BUFFERING) yt.pauseVideo(); else if (far > .05 && now > this.hold) { yt.seekTo(at, true); this.hold = now + 900; } this.#show(far < .5); return; }
+    if (a !== PLAYING) { if (a === BUFFERING && b === PLAYING && late < -.15) yt.pauseVideo(); return; }      // o principal parou para carregar: este espera
+    this.#show(b === PLAYING && far < 1);
+    if (b !== PLAYING) {
+      // Às vezes ele para em "carregando" já com o trecho baixado: pedir para tocar de novo solta. Se não soltar, recomeça do ponto certo.
+      this.stuck ||= now; if (now - this.stuck > 11000) { this.stuck = now; yt.loadVideoById({ videoId: v.id, startSeconds: at + 1.5 }); this.hold = now + 3000; }
+      else if (now > this.hold) { yt.playVideo(); this.hold = now + (b === BUFFERING ? 2200 : 900); } return;
+    }
+    this.stuck = 0; if (this.jumped) { this.lead = clamp(this.lead + late, 0, 2.5); this.jumped = false; }
+    if (far > 3.5) { if (now > this.hold) { yt.seekTo(at + this.lead, true); this.hold = now + 2500; this.jumped = true; } return; }
+    const base = q.prefs.rate || 1, want = far < .04 ? base : late > .7 ? 2 : late < -.7 ? Math.max(.25, base - .5) : base + (late > 0 ? .25 : -.25); if (want !== this.rate) { this.rate = want; yt.setPlaybackRate(want); }
+  }
+  /** Um olho escuro incomoda menos do que cada olho ver um quadro diferente. */
+  #show(on) { if (on !== this.shown) { this.shown = on; this.el.classList.toggle('out', !on); } }
+  close() { try { this.yt?.destroy?.(); } catch { /* já saiu da página */ } this.yt = null; this.ok = false; }
+}
+
 class Questub {
   constructor(sys) {
     this.sys = sys;
@@ -298,6 +331,7 @@ class Questub {
     this.noChart = new Set(store.get('qt.noChart', [], sessionStorage));   // categorias sem ranking no Brasil
   }
   savePrefs() { store.set('qt.prefs', this.prefs); }
+  second() { return new SecondPlayer(this); }
   /** Adianta o trabalho enquanto o menu está na tela: lista do início (1 unidade, só se não houver uma da sessão), capas e player. */
   async warm() {
     loadYT().catch(() => {});
@@ -318,6 +352,7 @@ class Questub {
 
   /* ---- tela da chave: folha 2D com <input> nativo, fora do espaço 3D ---- */
   setup() {
+    if (this.sys.box.on) return this.sys.toast('Conecte o YouTube fora do óculos', 'Saia do VR Box, abra o Questub e cole a chave. É só uma vez.', 'questub');
     if (this.sheet) return;
     const input = h('input', { type: 'text', id: 'qt-key', placeholder: 'AIza…', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', data: { touchOnly: '' } });
     input.value = this.api.key;
@@ -734,8 +769,8 @@ class Questub {
       } else this.soundOk = true;
     }, 650);
   }
-  #askSound() { this.needTap = true; this.soundTip.textContent = 'Toque no vídeo com o dedo para ligar o som'; this.soundTip.hidden = false; }
-  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'Para ligar o som, saia do VR Box e toque no vídeo' : 'Toque no vídeo com o dedo para ligar o som'; this.soundTip.hidden = false; }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'Para começar, saia do VR Box e toque no vídeo' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
   /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
   #watch(v) {
     clearTimeout(this.watchT); let tries = 0;
@@ -1298,6 +1333,7 @@ class Settings {
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Configurações rápidas' })),
         h('div', { class: 'set-body scroll', style: { flex: 1 } },
           row('Ambiente', null, this.mode),
+          row('Modo VR Box', 'Duas imagens, para usar dentro de um óculos de lentes.', h('button', { class: 'pill', text: sys.box.on ? 'Ajustar' : 'Abrir', on: { click: () => sys.launch('vrbox') } })),
           row('Tema do sistema', 'Cores, barra, sons e brilho das mãos.', h('button', { class: 'pill', text: 'Escolher', on: { click: () => sys.launch('themes') } })),
           row('Céu da sala virtual', null, segmented([['sunset', 'Pôr do sol'], ['night', 'Noite']], s.theme, v => sys.set('theme', v))),
           row('Volume do sistema', null, sl('volume', 'Volume do sistema', 0, 1)),
@@ -1576,7 +1612,7 @@ class Arena {
   #number(world, text, cls = '') {
     const s = this.sys.project(world); if (!s.front) return;
     const n = this.nums[this.num++ % this.nums.length];
-    n.t = 1; n.x = s.x + rand(-14, 14); n.y = s.y - 20; n.e.textContent = text; n.e.className = 'ah-dmg ' + cls; n.big = cls === 'head';
+    const q = this.sys.toHud(s.x, s.y); n.t = 1; n.x = q.x + rand(-14, 14); n.y = q.y - 20; n.e.textContent = text; n.e.className = 'ah-dmg ' + cls; n.big = cls === 'head';
   }
 
   /* ---- entrada ---- */
@@ -1939,10 +1975,10 @@ class Arena {
     if ((this.paintT = (this.paintT || 0) - dt) <= 0) { this.paintT = .08; if (this.state !== 'menu' && this.state !== 'wait') this.#paint(); }
   }
   #arrows() {
-    const { W, H } = this.sys.view; let i = 0;
+    const { W, H } = this.sys.hudSize, V = this.sys.view; let i = 0;
     if (this.state === 'playing') for (const e of this.enemies) {
       if (i >= this.arrows.length || e.delay > 0) continue;
-      const s = this.sys.project(e.pos); if (s.front && s.x > -10 && s.x < W + 10 && s.y > -10 && s.y < H + 10) continue;
+      const s = this.sys.project(e.pos); if (s.front && s.x > -10 && s.x < V.W + 10 && s.y > -10 && s.y < V.H + 10) continue;
       const a = Math.atan2(-s.cy, s.cx), el = this.arrows[i++], c = Math.cos(a), n = Math.sin(a), k = Math.min((W / 2 - 34) / Math.abs(c || 1e-6), (H / 2 - 34) / Math.abs(n || 1e-6));
       el.style.transform = `translate(${W / 2 + c * k}px, ${H / 2 + n * k}px) rotate(${a}rad)`; el.style.opacity = .9;
     }

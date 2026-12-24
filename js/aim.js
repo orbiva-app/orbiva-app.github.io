@@ -120,10 +120,10 @@ function nearFlat(box, x, y, reach) {
  * el: onde procurar rolagem; tap: botão; snap: onde desenhar a mira. Tudo nulo no espaço vazio.
  */
 export function pickAt(sys, x, y, { reach = 0, stick = 0, keep = null, touch = false } = {}) {
-  const top = touch ? null : document.elementFromPoint(x, y), flat = top?.closest?.(FLAT);
+  const q = sys.toScreen(x, y), box = sys.box?.on; let top = touch ? null : document.elementFromPoint(q.x, q.y); if (box) top = document.elementsFromPoint(q.x, q.y).find(e => sys.box.board.contains(e)) || null; const flat = top?.closest?.(FLAT);
   if (flat) {
     const tap = top.closest(TAPPABLE); if (tap) return { el: top, tap, snap: null };
-    const n = nearFlat(flat, x, y, reach); if (n) return { el: n.tap, tap: n.tap, snap: n.snap };
+    const n = nearFlat(flat, q.x, q.y, reach); if (n) return { el: n.tap, tap: n.tap, snap: box ? null : n.snap };
     if (flat.id !== 'toasts') return { el: top, tap: null, snap: null };       // um aviso não impede de mirar na janela atrás dele
   }
   if (sys.state.game) return { el: null, tap: null, snap: null };
@@ -140,6 +140,6 @@ export function pickAt(sys, x, y, { reach = 0, stick = 0, keep = null, touch = f
     if (r.solid || r.area) return { el: r.area || r.panel.el, tap: null, snap: null };
   }
   const near = found.filter(r => r.best).sort((a, b) => a.best.gap - b.best.gap)[0]; if (near) return ok(near);
-  const home = touch ? null : nearFlat(document.getElementById('hud'), x, y, reach);
-  return home ? { el: home.tap, tap: home.tap, snap: home.snap } : { el: null, tap: null, snap: null };
+  const home = touch ? null : nearFlat(document.getElementById('hud'), q.x, q.y, reach);
+  return home ? { el: home.tap, tap: home.tap, snap: box ? null : home.snap } : { el: null, tap: null, snap: null };
 }

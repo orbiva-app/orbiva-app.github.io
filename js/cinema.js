@@ -52,12 +52,12 @@ export class Cinema {
     win.panel.lambda = 6; win.panel.pose = this.pose.copy(this.shown); this.center(); win.stage.prepend(this.glow); this.#handGrab(true);
     document.body.classList.add('cinema'); this.#room();
     sys.sound.hold(true); this.app.cinema(true);
-    this.lock(true); this.#colors();
+    this.lock(true); this.#colors(); if (sys.box.on) { this.unlock(); this.app.controls(false); return; }      // no óculos não há dedo na tela: as mãos e o olhar já entram liberados
     this.say(sys.view.portrait && !this.rot ? 'Vire o iPhone de lado para ver maior' : 'Bom filme!', 4200, false, 'Um dedo move a tela, dois mudam o tamanho');
   }
   exit() {
     const { sys, win } = this; if (!win) return; const { wm, gyro } = sys;
-    if (Math.abs(Math.atan2(Math.sin(gyro.yaw - wm.baseYaw), Math.cos(gyro.yaw - wm.baseYaw))) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));      // a janela volta para onde se está olhando
+    if (!sys.box.on && (Math.abs(Math.atan2(Math.sin(gyro.yaw - wm.baseYaw), Math.cos(gyro.yaw - wm.baseYaw))) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3)) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));      // a janela volta para onde se está olhando
     const d = this._v.set(0, 0, -1).applyQuaternion(this.pose), n = win.panel.now; n.yaw = Math.atan2(-d.x, -d.z); n.pitch = Math.asin(clamp(d.y, -1, 1)); win.panel.pose = null; this.#handGrab(false); this.#hideSheet(); this.moving = false;
     win.panel.place({ scale: 1 }); setTimeout(() => { if (this.win !== win) win.panel.lambda = win.mini ? 5 : 12; }, 700);
     this.win = null; win.theaterSized = false; for (const k of ['--crop', '--bar']) win.el.style.removeProperty(k); this.glow.remove(); this.touches.clear(); this.#tip(null);
@@ -85,7 +85,7 @@ export class Cinema {
   #keepTip() { this.say(this.#label(), TIP_MS, this.locked, ''); }
   #label() { return `Tela em ${Math.round(this.size * 100)}%`; }
   #touch(e) {
-    if (!this.win || e.target.closest?.('#cine-tip, #cine-sheet')) return;
+    if (!this.win || this.sys.box.on || e.target.closest?.('#cine-tip, #cine-sheet')) return;
     if (!this.locked && e.target.closest?.('.qt-bar, .qt-pop')) { this.showT = performance.now(); return; }
     if (e.target.closest?.('.qt-err')) return;
     e.stopPropagation(); e.preventDefault(); this.eat = performance.now() + 450;
@@ -171,7 +171,7 @@ export class Cinema {
   /** Tamanho 1 = a tela encosta nas bordas da vista. Maior que isso, dá para passear o olhar por ela, como no cinema. */
   fit() {
     if (!this.win) return;
-    const { win, sys } = this, { view } = sys, side = Math.abs(Math.sin(this.rot)) > .5, W = side ? view.H : view.W, H = side ? view.W : view.H, w = W > H ? 1180 : 620, hh = Math.round(w * 9 / 16);
+    const { win, sys } = this, { view } = sys, side = Math.abs(Math.sin(this.rot)) > .5, { W: vw, H: vh } = view.sight || view, W = side ? vh : vw, H = side ? vw : vh, w = W > H ? 1180 : 620, hh = Math.round(w * 9 / 16);
     if (win.w !== w || win.h !== hh || !win.theaterSized) { win.theaterSized = true; win.applySize({ w, h: hh }); }
     const s = Math.min(W / w, H / hh) * this.size * (W > H ? .94 : 1);
     this.half = { x: Math.atan(w * s / 2 / view.f), y: Math.atan(hh * s / 2 / view.f), vx: Math.atan(W / 2 / view.f), vy: Math.atan(H / 2 / view.f) };
@@ -249,7 +249,7 @@ export class Cinema {
     this.shown.slerp(this.anchor, 1 - Math.exp(-dt * (now < (this.quick || 0) ? 26 : 6)));
     // O que o iPhone tremeu em relação à média recente é somado à tela: para o olho, ela não se mexe.
     const rel = this._a.copy(C).multiply(this._b.copy(this.slow).invert()); if (rel.w < 0) rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
-    const ang = 2 * Math.acos(Math.min(1, rel.w)), keep = ang > 1e-5 ? STEADY * Math.tanh(ang / STEADY) / ang : 1; this.pose.copy(this._b.identity().slerp(rel, keep)).multiply(this.shown);
+    const ang = 2 * Math.acos(Math.min(1, rel.w)), keep = this.sys.box.on ? 0 : ang > 1e-5 ? STEADY * Math.tanh(ang / STEADY) / ang : 1; this.pose.copy(this._b.identity().slerp(rel, keep)).multiply(this.shown);
     if (this.sleepAt && now > this.sleepAt) this.#rest();
     if (!this.locked && A.shownControls) {
       if (this.sys.interaction.over(this.win.el) || A.popKind || !A.playing) this.showT = now;

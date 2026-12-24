@@ -172,7 +172,8 @@ export function slider({ min = 0, max = 1, value = 0, label = '', onInput, onCha
     setMax(m) { api.max = m; el.setAttribute('aria-valuemax', m); },
     setBuffer(k) { buffer.style.width = clamp(k, 0, 1) * 100 + '%'; },
   };
-  const at = p => {
+  const at = q => {
+    const p = window.horizon?.toScreen(q.x, q.y, el) ?? q;
     const A = a.getBoundingClientRect(), B = b.getBoundingClientRect();
     const dx = B.left - A.left, dy = B.top - A.top, len = dx * dx + dy * dy || 1;
     const k = clamp(((p.x - A.left) * dx + (p.y - A.top) * dy) / len, 0, 1);
@@ -412,7 +413,7 @@ export class WindowManager {
     const base = portrait ? { w: 580, h: 820 } : { w: 1000, h: 560 };
     const top = (this.sys.view.top || 0) + 58;                                       // abaixo do botão de menu
     const room = portrait ? H - top - (this.sys.view.tight ? 14 : 220 * W * .92 / 580 + H * .035 + 8) : H * .87;
-    const s = Math.min(W * (portrait ? .92 : .95) / base.w, room / (base.h + 66), 1.1);
+    const { sight } = this.sys.view, s = sight ? sight.W / base.w : Math.min(W * (portrait ? .92 : .95) / base.w, room / (base.h + 66), 1.1);       // no VR Box, a janela ocupa a parte da vista em que a lente é nítida
     this.R = f * PX / s; this.scale = s;
     // Centro do conjunto janela + barra; em retrato sobe para dar lugar à Dock.
     this.lift = portrait ? this.#hang(top, base.h * s / 2) : Math.atan(33 * s / f);
@@ -447,7 +448,7 @@ export class WindowManager {
     this.#sync(); const { top = 0, portrait, H } = this.sys.view, r = this.row, tools = this.visible.filter(w => w.opts.anchor === 'top' && !w.moved), free = this.visible.filter(w => w.moved && !w.mini && !w.theater);
     let wide = 0;
     for (const w of tools) {                   // paletas de ferramentas: no alto; o meio fica livre para o que elas criam
-      const lift = this.#hang(portrait ? top + 58 : H * .04, w.h * this.scale / 1.8), dist = this.R * (portrait ? 1.04 : .9);
+      const lift = this.#hang(portrait ? top + 58 : this.sys.view.sight ? (H - this.sys.view.sight.H) / 2 : H * .04, w.h * this.scale / 1.8), dist = this.R * (portrait ? 1.04 : .9);
       w.panel.place({ yaw: this.baseYaw, pitch: this.basePitch + lift, dist }); wide = Math.max(wide, this.#half(w, dist).x);
     }
     const n = (r.mid ? 1 : 0) + r.left.length + r.right.length + free.length, back = this.R * BACK[Math.min(n, BACK.length) - 1 || 0], pitch = this.basePitch + this.lift;
@@ -505,7 +506,7 @@ export class WindowManager {
     this.changed();
   }
   #corner(win) {
-    const { sys } = this, { view, gyro } = sys, c = Math.abs(Math.cos(gyro.roll)), s = Math.abs(Math.sin(gyro.roll)), W = view.W * c + view.H * s, H = view.H * c + view.W * s, k = this.scale;
+    const { sys } = this, { view, gyro } = sys, c = Math.abs(Math.cos(gyro.roll)), s = Math.abs(Math.sin(gyro.roll)), { W: vw, H: vh } = view.sight || view, W = vw * c + vh * s, H = vh * c + vw * s, k = this.scale;
     // Mede pela quina de fora: longe do centro a tela plana estica tudo, e a conta pelo meio passava da borda.
     const right = (W / 2 - 12 - view.inset * c) / view.f, high = (H / 2 - (view.portrait && c > .7 ? view.top + 62 : 14)) / view.f, side = Math.atan(right * Math.cos(Math.atan(high * Math.cos(Math.atan(right))))), half = Math.atan(win.w * k / 2 * Math.cos(side) / view.f), yaw = -Math.max(0, side - half);
     const top = Math.atan(high * Math.cos(side)), tall = Math.atan(win.h * k / 2 * Math.cos(yaw) / view.f);
@@ -519,12 +520,12 @@ export class WindowManager {
 /* ------------------------------------------------------------------ interação */
 
 const HAND_REACH = 34, HAND_STICK = 11, FINGER_REACH = 14;       // tolerância em volta de cada botão, em pixels da tela
-const DWELL_S = 1.1, MINI_W = 440;
+const DWELL_S = 1.1, GAZE_S = 1.35, MINI_W = 440;
 
 export class InteractionManager {
   constructor(sys) {
     this.sys = sys;
-    this.ptr = { left: this.#pointer('left'), right: this.#pointer('right') };
+    this.ptr = { left: this.#pointer('left'), right: this.#pointer('right'), gaze: this.#pointer('gaze') };
     this.momentum = [];
     this.tick = 0;
     this.#bindTouch();
@@ -533,18 +534,19 @@ export class InteractionManager {
 
   update(dt) {
     this.tick++;
-    const { hands, state } = this.sys;
-    for (const hand of hands.hands) {
+    const { hands, state, box } = this.sys;
+    for (const hand of box?.on ? [...hands.hands, box.gaze] : hands.hands) {
       const p = this.ptr[hand.side];
       p.hand = hand; p.x = hand.cursor.x; p.y = hand.cursor.y;
       const events = hand.events.splice(0);
       for (let i = events.length - 1; i >= 0; i--) if (this.sys.tour?.handEvent(events[i], hand)) events.splice(i, 1);
+      if (state.gameCapture && hand.gaze) { hand.pointing = true; events.length = 0; if (hand.visible) this.#hover(p, hand, dt); else this.#setHover(p, p.over = null); continue; }
       if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; this.sys.arena?.handEvents(hand, events); continue; }
       hand.pointing = true;
       if (hand.visible) this.#hover(p, hand, dt); else p.over = null;
       for (const ev of events) {
         if (ev === 'appear') this.sys.sound.play('handOn');
-        else if (ev === 'vanish') { this.#setHover(p, null); this.sys.sound.play('handOff'); }
+        else if (ev === 'vanish') { this.#setHover(p, null); if (!hand.gaze) this.sys.sound.play('handOff'); }
         else if (ev === 'pinchstart') this.#down(p);
         else if (ev === 'pinchend') this.#release(p, false);
         else if (ev === 'pinchcancel') this.#release(p, true);
@@ -561,12 +563,16 @@ export class InteractionManager {
   }
 
   /** Alguma mão está com a mira sobre este elemento? */
-  over(el) { return Object.values(this.ptr).some(p => p.hand?.visible && p.over && el.contains(p.over)); }
+  over(el) { return Object.values(this.ptr).some(p => p.hand?.visible && p.over && el.contains(p.over) && (!p.hand.gaze || p.hand.low)); }     // o olhar está sempre sobre alguma coisa: só conta na parte de baixo
+  /** Um ponteiro deixou de existir. */
+  drop(id) { const p = this.ptr[id]; this.#release(p, true); this.#setHover(p, p.over = null); if (p.hand) p.hand.visible = false; }
 
+  /** No VR Box a vista tem menos pixels para o mesmo ângulo. O olhar é preciso e não precisa de tanta folga. */
+  #reach(hand) { const k = hand?.gaze ? .3 : this.sys.box?.on ? .6 : 1; return { reach: HAND_REACH * k, stick: HAND_STICK * k }; }
   #hover(p, hand, dt) {
     if (p.down) return;
     if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2 === 0) {       // um teste a cada dois quadros por mão
-      const { el, tap, snap } = pickAt(this.sys, p.x, p.y, { reach: HAND_REACH, stick: HAND_STICK, keep: p.hover });
+      const { el, tap, snap } = pickAt(this.sys, p.x, p.y, { ...this.#reach(hand), keep: p.hover });
       this.#setHover(p, tap); p.over = el;
       const panel = el?.closest?.('#spatial');
       hand.snap = tap && !tap.matches('[data-drag]') ? snap : null;
@@ -577,10 +583,10 @@ export class InteractionManager {
   }
   /** Opcional: manter a mira parada num botão clica sozinho, sem pinça. */
   #dwell(p, hand, dt) {
-    if (!this.sys.settings.dwell || !p.hover || p.hover.matches('[data-drag]')) { p.dwell = 0; hand.hold = 0; return; }
+    if (!(this.sys.settings.dwell || (hand.gaze && this.sys.settings.boxGaze)) || !p.hover || p.hover.matches('[data-drag]')) { p.dwell = 0; hand.hold = 0; return; }
     if (p.dwell < 0) return;
-    p.dwell = (p.dwell || 0) + dt; hand.hold = clamp((p.dwell - .25) / (DWELL_S - .25), 0, 1);
-    if (p.dwell >= DWELL_S) { p.dwell = -1; hand.hold = 0; this.#click(p, p.hover); }
+    const full = hand.gaze ? GAZE_S : DWELL_S; p.dwell = (p.dwell || 0) + dt; hand.hold = clamp((p.dwell - .3) / (full - .3), 0, 1);
+    if (p.dwell >= full) { p.dwell = -1; hand.hold = 0; this.#click(p, p.hover); }
   }
   #setHover(p, el) {
     if (p.hover === el) return;
@@ -593,7 +599,7 @@ export class InteractionManager {
 
   #down(p) {
     const now = performance.now();
-    let { el, tap } = pickAt(this.sys, p.x, p.y, { reach: HAND_REACH, stick: HAND_STICK, keep: p.hover });
+    let { el, tap } = pickAt(this.sys, p.x, p.y, { ...this.#reach(p.hand), keep: p.hover });
     // Fechar os dedos empurra a mira. O botão que já estava destacado é o que a pessoa quis tocar.
     const aimed = p.hover?.isConnected ? now - p.hoverAt > 130 && p.hover : !this.sys.worldApp && p.lastHover?.isConnected && now - p.hoverEnd < 340 && p.lastHover;
     if (aimed && aimed !== tap && !(tap && aimed.contains(tap))) el = tap = aimed;
@@ -622,7 +628,7 @@ export class InteractionManager {
     if (p.world) { this.sys.rayFrom(p.x, p.y, p.ray); this.sys.worldApp?.move?.(p, dt); return; }
     const age = (performance.now() - p.t0) / 1000;
     if (p.fired) { if (p.repeat && age > .45 && performance.now() - (p.lastRepeat || 0) > 70) { p.lastRepeat = performance.now(); this.#click(p, p.tap); } return; }
-    const dx = p.x - p.sx, dy = p.y - p.sy, slack = Math.max(18, Math.max(this.sys.view.W, this.sys.view.H) * .026);
+    const dx = p.x - p.sx, dy = p.y - p.sy, slack = Math.max(this.sys.box?.on ? 9 : 18, Math.max(this.sys.view.W, this.sys.view.H) * .026);
     if (!p.moved && p.target && Math.hypot(dx, dy) > slack) {
       const [ex, ey] = this.sys.unroll(dx, dy), side = Math.abs(ex) > Math.abs(ey);
       p.scroll = findScroller(p.target, side) || findScroller(p.target, !side);
@@ -769,7 +775,7 @@ export class InteractionManager {
   }
 }
 
-function findScroller(el, horizontal) {
+export function findScroller(el, horizontal) {
   for (let e = el; e && e !== document.body; e = e.parentElement) {
     const cs = getComputedStyle(e);
     if (horizontal && e.scrollWidth > e.clientWidth + 2 && /auto|scroll/.test(cs.overflowX)) return { el: e, horizontal: true };

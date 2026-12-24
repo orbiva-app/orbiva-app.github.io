@@ -33,6 +33,7 @@ export const CATALOG = [
 
   { id: 'store', title: 'Loja', icon: 'store', color: 'g-blue', group: G.sys, note: 'Instale e remova apps, tudo grátis' },
   { id: 'scan', title: 'Escaneamento de sala', icon: 'scan', color: 'g-green', group: G.sys, note: 'Ensina a sala ao sistema' },
+  { id: 'vrbox', title: 'Modo VR Box', icon: 'vr', color: 'g-blue', group: G.sys, note: 'Duas imagens para usar no óculos' },
   { id: 'worlds', title: 'Mundos e mãos', icon: 'world', color: 'g-blue', group: G.sys, note: 'Troque o cenário e o estilo das mãos' },
   { id: 'themes', title: 'Temas', icon: 'palette', color: 'g-pink', group: G.sys, note: 'Sete visuais para o sistema todo' },
   { id: 'voice', title: 'Comando de voz', icon: 'mic', color: 'g-red', group: G.sys, note: 'Peça falando' },

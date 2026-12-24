@@ -44,7 +44,7 @@ export class Play extends Game {
       q.px = q.x; q.py = q.y; Object.assign(q, { x, y, cx, cy, size, fist: hand.fist, pinching: hand.pinching }); q.t += dt;
       const b = this.#button(q.pinchX = (s[12] + s[24]) / 2 * U, q.pinchY = (s[13] + s[25]) / 2 * U); if (b !== q.near) { q.near?.classList.remove('near'); b?.classList.add('near'); q.near = b; }
       // Barra comprida: a mão perto da ponta faz ela correr.
-      for (const el of this.bars) if (el.scrollWidth > el.clientWidth + 4) { const r = el.getBoundingClientRect(); if (q.pinchY > r.top - 14 && q.pinchY < r.bottom + 14) { if (q.pinchX > r.right - 56 && q.pinchX < r.right + 40) el.scrollLeft += 340 * dt; else if (q.pinchX < r.left + 56 && q.pinchX > r.left - 40) el.scrollLeft -= 340 * dt; } }
+      const S = this.sys.toScreen(q.pinchX, q.pinchY); for (const el of this.bars) if (el.scrollWidth > el.clientWidth + 4) { const r = el.getBoundingClientRect(); const e = (r.width || 1) * .1; if (S.y > r.top - 14 && S.y < r.bottom + 14) { if (S.x > r.right - e && S.x < r.right + 40) el.scrollLeft += 340 * dt; else if (S.x < r.left + e && S.x > r.left - 40) el.scrollLeft -= 340 * dt; } }
       if (hand._start) { hand._start = false; if (b) { b.click(); this.sys.sound.play('click'); q.ui = true; } else { q.down = true; this.#start(q); } }
       if (q.down) { q.held += dt; this.drag(q, dt); }
       if (hand._stop) { hand._stop = false; q.ui = false; if (q.down) { q.down = false; this.drop(q); } }
@@ -52,7 +52,7 @@ export class Play extends Game {
     for (const q of this.ptr.values()) if (q.kind === 'touch') { const { x, y } = q.src; q.vx += ((x - q.x) / dt - q.vx) * k; q.vy += ((y - q.y) / dt - q.vy) * k; q.px = q.x; q.py = q.y; q.cvx = q.vx; q.cvy = q.vy; q.x = q.cx = q.pinchX = x; q.y = q.cy = q.pinchY = y; q.t += dt; q.held += dt; this.drag(q, dt); }
   }
   /** Botão da barra perto da pinça: a mão também aperta os botões da tela. */
-  #button(x, y) { let best = null, bd = 20; for (const b of this.hud.querySelectorAll('button')) { const r = b.getBoundingClientRect(); if (!r.width) continue; const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; best = b; } } return best; }
+  #button(x, y) { ({ x, y } = this.sys.toScreen(x, y)); let best = null, bd = this.sys.box.on ? 9 : 20; for (const b of this.hud.querySelectorAll('button')) { const r = b.getBoundingClientRect(); if (!r.width) continue; const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; best = b; } } return best; }
 
   /* ---- geometria ---- */
   /** Ponto do mundo que aparece em (x, y) na tela, a z metros da câmera. */
