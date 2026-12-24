@@ -193,10 +193,10 @@ export class Tour {
   }
   #show(i) {
     if (i < 0) return; clearTimeout(this.auto);
-    if (i >= LESSONS.length) return this.#summary();
+    if (i >= this.total) return this.#summary();
     if (this.sheet) { this.sheet.remove(); this.sheet = null; this.body.hidden = false; }
     const L = this.L = LESSONS[i]; this.i = i; this.t = 0; this.ok = false; this.n = 0; this.mins = []; this.high = 0; this.low = 9; this.from = null;
-    this.count.textContent = `${i + 1} de ${LESSONS.length}`; this.h2.textContent = L.title; this.p.textContent = L.text; this.back.disabled = !i; this.next.textContent = i === LESSONS.length - 1 ? 'Ver resumo' : 'Próximo';
+    this.count.textContent = `${i + 1} de ${this.total}`; this.h2.textContent = L.title; this.p.textContent = this.sys.box.on ? L.text.replace('atrás do iPhone', 'na frente do óculos') : L.text; this.dots.lastChild.style.display = this.sys.box.on ? 'none' : ''; this.back.disabled = !i; this.next.textContent = i === this.total - 1 ? 'Ver resumo' : 'Próximo';
     [...this.dots.children].forEach((d, k) => { d.className = k < i ? 'was' : k === i ? 'on' : ''; });
     this.text.classList.remove('in'); void this.text.offsetWidth; this.text.classList.add('in'); this.canvas.classList.remove('in'); void this.canvas.offsetWidth; this.canvas.classList.add('in');
     this._try = ''; this.#paintTry(); if (i) this.sys.sound.play('pop');
@@ -246,14 +246,16 @@ export class Tour {
     return false;
   }
 
+  /** A última lição fala do dedo na tela: no VR Box ela não existe. */
+  get total() { return LESSONS.length - (this.sys.box.on ? 1 : 0); }
   #summary() {
-    this.i = LESSONS.length; this.stage = 'summary'; this.body.hidden = true; this.sheet?.remove(); [...this.dots.children].forEach(d => { d.className = 'was'; });
-    const cells = SHEET.map(([id, t, a, b], i) => { const c = h('canvas'); queueMicrotask(() => { const q = new Painter(c); q.begin(c.clientWidth || 130, c.clientHeight || 98, t); SCENES[id](q, t); }); return h('div', { class: 'tour-cell', style: { '--i': i } }, c, h('b', { text: a }), h('small', { text: b })); });
+    this.i = this.total; this.stage = 'summary'; this.body.hidden = true; this.sheet?.remove(); [...this.dots.children].forEach(d => { d.className = 'was'; });
+    const cells = SHEET.slice(0, this.total).map(([id, t, a, b], i) => { const c = h('canvas'); queueMicrotask(() => { const q = new Painter(c); q.begin(c.clientWidth || 130, c.clientHeight || 98, t); SCENES[id](q, t); }); return h('div', { class: 'tour-cell', style: { '--i': i } }, c, h('b', { text: a }), h('small', { text: b })); });
     this.sheet = h('div', { class: 'tour-sheet' }, h('h2', { text: 'Todos os gestos' }), h('div', { class: 'tour-grid' }, cells)); this.body.after(this.sheet);
     this.back.disabled = false; this.next.textContent = 'Começar'; this.sys.sound.play('power');
   }
   #go(d) {
-    if (this.stage === 'summary') { if (d > 0) return this.finish(); this.stage = 'lesson'; return this.#show(LESSONS.length - 1); }
+    if (this.stage === 'summary') { if (d > 0) return this.finish(); this.stage = 'lesson'; return this.#show(this.total - 1); }
     if (this.stage === 'lesson') this.#show(this.i + d);
   }
   finish() { clearTimeout(this.auto); this.sys.updaters.delete(this.tick); this.sys.set('tour', TOUR_VERSION); this.sheet = null; this.el.firstChild?.classList.add('out'); this.stage = 'leaving'; setTimeout(() => { this.#close(); this.resolve?.(); this.resolve = null; }, 320); }

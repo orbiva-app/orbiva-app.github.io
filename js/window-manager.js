@@ -338,13 +338,13 @@ class SpatialWindow {
   }
   close() {
     if (this.closed) return;
-    this.closed = true;
+    this.closed = true; const keep = !!this.opts.keep?.();         // guardada: volta com o que tinha dentro, sem recarregar
     if (this.theater) this.wm.sys.setTheater(null);
     this.opts.onClose?.();
     this.panel.show(false, false, this.wm.homeOf(this));
     this.wm.sys.sound.play('close');
     this.wm.list = this.wm.list.filter(w => w !== this);
-    setTimeout(() => this.panel.dispose(), 350);
+    if (!keep) setTimeout(() => this.panel.dispose(), 350);
     this.wm.arrange(); this.wm.changed();
   }
 }
@@ -365,7 +365,7 @@ export class WindowManager {
     const old = this.get(opts.id);
     if (old?.mini) { old.opts.onExpand?.(); return old; }
     if (old) { old.minimized ? old.restore() : (old.moved = false, this.bringToCenter(old)); return old; }
-    const win = new SpatialWindow(this, opts);
+    const win = opts.reuse ? this.#revive(opts.reuse) : new SpatialWindow(this, opts);
     this.makeRoom(win);
     this.list.unshift(win); this.#toMid(win);
     this.arrange();
@@ -374,6 +374,13 @@ export class WindowManager {
     win.panel.show(!this.hidden, false, from);
     this.focus(win); this.sys.sound.play('open'); this.changed();
     return win;
+  }
+
+  /** Monta uma janela sem mostrar. Ela aparece com open({ id, reuse }). */
+  make(opts) { const win = new SpatialWindow(this, opts); win.closed = true; return win; }
+  #revive(win) {
+    Object.assign(win, { closed: false, minimized: false, moved: false, resized: false, theater: false, mini: false, home: null, follow: null, size: null });
+    win.el.classList.remove('mini', 'idle', 'playing'); win.panel.lambda = 12; win.applySize(); return win;
   }
 
   /**
@@ -672,6 +679,7 @@ export class InteractionManager {
   #click(p, t) {
     if (!t?.isConnected) return;
     if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true })); return; }
+    if (this.sys.box.on && t.closest('a[href]')) { this.sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); return; }
     if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O iOS só libera este campo com um toque real na tela.', 'phone'); return; }
     if (t.matches(TAPPABLE)) this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click');
     if (p.hand) p.hand.ping = 1;

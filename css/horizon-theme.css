@@ -787,6 +787,7 @@ body.touring #toasts, body.touring #hud { visibility: hidden; }
 .box-pane { position: fixed; top: 0; width: 50%; height: 100%; overflow: hidden; pointer-events: none; }
 #spatial-r { left: 50%; z-index: 3; } #flat-l { left: 0; z-index: 7; } #flat-r { left: 50%; z-index: 7; }
 html.box #spatial { width: 50%; } html.box .skin-wave { display: none; } html.box #board, html.box .box-pane > * { backface-visibility: hidden; }
+html:not(.box) .box-only, html.box .no-box { display: none !important; }
 html.box .sheet { background: none; pointer-events: none; padding: 14px 16px; } html.box .sheet-card { pointer-events: auto; }
 /* O vidro fosco dobraria de preço com duas imagens. */
 html.box :is(.panel, .dock-seg, .vk-seg) { -webkit-backdrop-filter: none; backdrop-filter: none; background-color: rgba(20, 25, 35, .95); }
@@ -794,7 +795,6 @@ html.box :is(.panel, .dock-seg, .vk-seg) { -webkit-backdrop-filter: none; backdr
 .qt-two iframe { width: 62.5%; height: 62.5%; transform: scale(1.6); transform-origin: 0 0; border: 0; display: block; transition: opacity .25s; } .qt-two.out iframe { opacity: 0; }
 #box-guard { position: fixed; inset: 0; z-index: 70; touch-action: none; }
 .box-line { position: absolute; left: 50%; bottom: 0; width: 2px; height: 34px; margin-left: -1px; background: rgba(255, 255, 255, .6); pointer-events: none; }
-.box-x { position: absolute; left: 50%; top: 4px; width: 38px; height: 38px; margin-left: -19px; border-radius: 50%; display: grid; place-items: center; font-size: 19px; color: rgba(255, 255, 255, .8); background: rgba(40, 46, 60, .55); }
 .box-turn { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 30px; text-align: center; color: #fff; background: #060912; } .box-turn[hidden] { display: none; }
 .box-turn > span { font-size: 76px; color: var(--accent-hi); } .box-turn b { font-size: 25px; } .box-turn small { max-width: 300px; font-size: 16px; line-height: 1.45; color: var(--muted); } .box-turn .btn { margin-top: 14px; }
 .box-msg { position: absolute; left: 50%; top: 50%; z-index: 30; display: grid; gap: 6px; justify-items: center; width: max-content; padding: 24px 36px; border-radius: 30px; color: #fff; background: rgba(14, 18, 28, .92); border: 1px solid var(--stroke); transform: translate(-50%, -50%) scale(.94); opacity: 0; transition: opacity .35s, transform .45s var(--ease); }
@@ -803,5 +803,5 @@ html.box :is(.panel, .dock-seg, .vk-seg) { -webkit-backdrop-filter: none; backdr
 .box-steps b { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 15px; background: var(--well-hi); }
 .box-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; font-size: 16px; font-weight: 600; } .box-row small { font-weight: 400; } .sheet-card .box-note { margin: 2px 0 12px; font-size: 14px; }
 .box-ends { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 0 4px; } .box-ends .btn { flex: 1 1 auto; }
-#boot-install { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: center; } @media (orientation: landscape) and (max-height: 560px) { #boot-install { justify-content: flex-start; } .box-card .box-steps { grid-template-columns: repeat(3, 1fr); font-size: 14.5px; } .box-steps li { align-items: flex-start; gap: 9px; } .box-steps small { font-size: 12.5px; } }
+#boot-install { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: center; } @media (orientation: landscape) and (max-height: 560px) { #boot-install { justify-content: flex-start; } .box-card .box-steps { grid-template-columns: repeat(3, 1fr); font-size: 14.5px; } .box-steps li { align-items: flex-start; gap: 9px; } .box-steps small { font-size: 12.5px; } .sheet-card.box-card { width: min(100%, 780px); } .box-card header { margin-bottom: 8px; } .box-rows { display: grid; grid-template-columns: 1fr 1fr; gap: 0 30px; } .box-row { font-size: 15px; } .box-row small { font-size: 12.5px; } .box-row .seg button { padding-inline: 12px; } }
 html.box #hint { left: 50%; top: auto; bottom: 16%; width: max-content; max-width: 560px; font-size: 18px; transform: translate(-50%, 14px); } html.box #hint.show { transform: translateX(-50%); }

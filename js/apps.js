@@ -332,6 +332,27 @@ class Questub {
   }
   savePrefs() { store.set('qt.prefs', this.prefs); }
   second() { return new SecondPlayer(this); }
+
+  /* ---- som liberado antes do óculos ---- */
+  /**
+   * O iPhone só deixa um player ter som se ele for ligado dentro de um toque, e guarda essa licença enquanto o player existir.
+   * No VR Box não há toque. Então a janela é montada antes, escondida, com um vídeo mudo tocando; o botão Começar liga o som
+   * dela por um instante (unlock), e lá dentro o Questub usa sempre esse mesmo player.
+   */
+  prepare() {
+    if (this.yt || this.win) return; loadYT().then(YT => { if (this.yt || this.win) return; this.shell ??= this.#shell(); requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.yt && this.shell) this.#engine(YT, (this.history[0] || DEMO[0]).id); })); }, () => {});
+  }
+  /** Precisa rodar dentro de um toque: o pedido chega ao player ainda valendo como toque. */
+  unlock() {
+    const p = this.yt; if (!p?.unMute || this.soundOk) return; const idle = !this.video, PAUSED = 2; p.unMute(); p.setVolume(this.prefs.volume * 100); if (idle || this.playing || this.needStart) p.playVideo();
+    this.needTap = this.asked = false; this.soundTip.hidden = true; clearTimeout(this.lockT);
+    this.lockT = setTimeout(() => {
+      if (this.yt !== p) return; this.soundOk = !p.isMuted?.() && (idle || p.getPlayerState() !== PAUSED) ? true : undefined;
+      if (idle && !this.video) p.pauseVideo(); else if (!this.soundOk && this.video) { p.mute(); p.playVideo(); this.#askSound(); }
+    }, 420);
+  }
+  /** Desistiu de entrar: o vídeo escondido para. */
+  rest() { if (!this.video) this.yt?.pauseVideo?.(); }
   /** Adianta o trabalho enquanto o menu está na tela: lista do início (1 unidade, só se não houver uma da sessão), capas e player. */
   async warm() {
     loadYT().catch(() => {});
@@ -352,8 +373,7 @@ class Questub {
 
   /* ---- tela da chave: folha 2D com <input> nativo, fora do espaço 3D ---- */
   setup() {
-    if (this.sys.box.on) return this.sys.toast('Conecte o YouTube fora do óculos', 'Saia do VR Box, abra o Questub e cole a chave. É só uma vez.', 'questub');
-    if (this.sheet) return;
+    if (this.sheet) return; const box = this.sys.box.on;
     const input = h('input', { type: 'text', id: 'qt-key', placeholder: 'AIza…', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', data: { touchOnly: '' } });
     input.value = this.api.key;
     const msg = h('p', { class: 'sheet-msg', role: 'status' });
@@ -381,11 +401,13 @@ class Questub {
       } finally { saveBtn.disabled = false; }
     };
     const saveBtn = h('button', { class: 'btn primary', text: 'Salvar e Entrar', on: { click: save } });
+    // Dentro do óculos, o campo é o do sistema: abre o teclado que flutua.
+    const typed = box ? textField(this.sys, { placeholder: 'AIza…', value: input.value, iconName: null, label: 'Chave da API', onInput: v => { input.value = v; }, onSubmit: save }) : null;
     const card = h('div', { class: 'sheet-card', role: 'dialog', 'aria-labelledby': 'qt-setup-t' },
       h('header', {}, h('span', { class: 'app-ic g-red', html: art('questub') }), h('h2', { id: 'qt-setup-t', text: 'Conectar o Questub ao YouTube' }), iconButton('close', 'Fechar', close)),
-      h('p', { text: 'Cole sua chave da YouTube Data API v3. Ela fica salva só neste navegador e é enviada apenas ao Google.' }),
-      h('label', { for: 'qt-key', text: 'Chave da API' }), input,
-      h('div', { class: 'sheet-row qt-key-row' }, h('button', { class: 'btn', html: icon('clipboard'), on: { click: paste } }, 'Colar da Área de Transferência'), saveBtn),
+      h('p', { text: box ? 'Digite a chave da YouTube Data API v3, ou entre sem chave. Colar só funciona fora do óculos.' : 'Cole sua chave da YouTube Data API v3. Ela fica salva só neste navegador e é enviada apenas ao Google.' }),
+      h('label', { for: 'qt-key', text: 'Chave da API' }), typed?.el || input,
+      h('div', { class: 'sheet-row qt-key-row' }, box ? null : h('button', { class: 'btn', html: icon('clipboard'), on: { click: paste } }, 'Colar da Área de Transferência'), saveBtn),
       msg,
       h('button', { class: 'link', text: 'Entrar sem chave (Modo Demo/Link Direto)', on: { click: () => { this.demo = true; close(); this.sys.wm.get('questub')?.close(); this.#window(); } } }),
       this.api.key ? h('button', { class: 'link', text: 'Remover a chave salva', on: { click: () => { this.api.setKey(''); this.#resetFeeds(); input.value = ''; say('Chave removida deste navegador.', 'ok'); } } }) : null);
@@ -427,6 +449,15 @@ class Questub {
 
   /* ---- janela ---- */
   #window() {
+    const { sys } = this, win = this.shell ??= this.#shell(); this.win = win;
+    this.search.placeholder = this.demo ? 'Cole um link do YouTube' : 'Pesquisar ou colar um link'; this.search.set('', false);
+    sys.wm.open({ id: 'questub', reuse: win }); this.#curve(this.prefs.curve);
+    this.tick = () => this.#update(); sys.updaters.add(this.tick);
+    this.cat = 'all'; this.tab = 'favs';
+    this.go('home');
+  }
+  /** Monta a janela, sem mostrar. */
+  #shell() {
     const sys = this.sys;
     this.nav = {};
     const side = h('div', { class: 'panel left qt-side' }, [['home', 'home', 'Início'], ['trending', 'flame', 'Em Alta'], ['shorts', 'shorts', 'Shorts'], ['subs', 'star', 'Salvos'], ['history', 'history', 'Histórico']].map(([id, ic, label]) =>
@@ -451,19 +482,16 @@ class Questub {
       requestAnimationFrame(() => { ticking = false; if (this.current && !this.video && this.scroller.clientHeight) this.current.scroll = this.scroller.scrollTop; this.#nearEnd(); this.#sharpen(); });
     }, { passive: true });
 
-    this.win = sys.wm.open({
-      id: 'questub', title: 'Questub', content: [side, main, this.sidebar],
+    const win = sys.wm.make({
+      id: 'questub', title: 'Questub', content: [side, main, this.sidebar], keep: () => this.soundOk === true && !!this.yt?.loadVideoById,
       size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }), minW: 520, minH: 420,
       onResize: () => requestAnimationFrame(() => this.#fit()),
       onMinimize: () => this.yt?.pauseVideo?.(),
       onExpand: () => this.mini(false),
       onClose: () => this.#dispose(),
     });
-    this.win.el.addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true);
-    this.#curve(this.prefs.curve);
-    this.tick = () => this.#update(); sys.updaters.add(this.tick);
-    this.cat = 'all'; this.tab = 'favs';
-    this.go('home');
+    win.el.addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true);
+    win.panel.object.live = true; return win;
   }
 
   go(view, { cat = this.cat } = {}) {
@@ -634,9 +662,9 @@ class Questub {
 
   /* ---- player ---- */
   #player() {
-    this.frame = h('div', { class: 'qt-frame' }, h('div', { id: 'qt-yt' }));
+    this.frame = h('div', { class: 'qt-frame' }, this.slot = h('div', { id: 'qt-yt' }));
     this.frame.addEventListener('handtap', () => this.toggle());
-    this.soundTip = h('div', { class: 'qt-sound', text: 'Toque no vídeo com o dedo para ligar o som', hidden: true });
+    this.soundTip = h('div', { class: 'qt-sound', text: '', hidden: true }); this.tapOn ??= (addEventListener('click', e => { if (e.isTrusted && this.needTap && !this.sys.box.on) this.unlock(); }, true), true);      // vale um toque em qualquer lugar da tela
     this.poster = h('div', { class: 'qt-poster' }, h('i', { class: 'spinner' })); this.frame.append(this.poster);
     // Cobre o player quando os botões estão escondidos: o toque do dedo chega a nós, e não ao YouTube.
     this.screen = h('div', { class: 'qt-screen' }, this.frame, h('div', { class: 'qt-catch' }), this.soundTip);
@@ -720,12 +748,16 @@ class Questub {
       // Som já liberado neste player continua liberado: não silencia de novo a cada vídeo.
       if (this.yt?.loadVideoById) { if (!this.soundOk) this.yt.mute(); this.yt.loadVideoById(v.id); this.#watch(v); return; }
       if (this.yt) return;
-      // Começa mudo: é a única forma de o iOS iniciar sem um toque dentro do player.
-      this.yt = new YT.Player('qt-yt', {
-        width: 1280, height: 720, videoId: v.id,
+      this.#engine(YT, v.id);
+    } catch (e) { this.#error(e.message); }
+  }
+  /** Começa mudo: é a única forma de o iOS iniciar sem um toque dentro do player. */
+  #engine(YT, id) {
+      this.yt = new YT.Player(this.slot, {
+        width: 1280, height: 720, videoId: id,
         playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, disablekb: 1, hl: 'pt-BR', origin: location.origin },
         events: {
-          onReady: () => { this.#fit(); if (!this.video) return; if (this.video.id !== v.id) this.yt.loadVideoById(this.video.id); else this.yt.playVideo(); this.#watch(this.video); },
+          onReady: () => { this.#fit(); if (!this.video) return; if (this.video.id !== id) this.yt.loadVideoById(this.video.id); else this.yt.playVideo(); this.#watch(this.video); },
           onAutoplayBlocked: () => this.#needStart(),
           onStateChange: e => this.#state(e.data),
           onError: e => this.#error(e.data),
@@ -733,10 +765,10 @@ class Questub {
         },
       });
       const f = this.yt.getIframe?.(); if (f) { f.allow = 'autoplay; encrypted-media; gyroscope; accelerometer; picture-in-picture'; f.referrerPolicy = 'strict-origin-when-cross-origin'; }
-    } catch (e) { this.#error(e.message); }
   }
 
   #state(s) {
+    if (!this.video) return;                       // ainda é o vídeo mudo da preparação
     const { PLAYING, PAUSED, ENDED, BUFFERING } = window.YT.PlayerState;
     this.playing = s === PLAYING || s === BUFFERING;
     this.#paintPlay();
@@ -769,8 +801,8 @@ class Questub {
       } else this.soundOk = true;
     }, 650);
   }
-  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'Para ligar o som, saia do VR Box e toque no vídeo' : 'Toque no vídeo com o dedo para ligar o som'; this.soundTip.hidden = false; }
-  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'Para começar, saia do VR Box e toque no vídeo' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'O iPhone segurou o som deste vídeo. Ele é liberado no botão Começar, ao entrar' : 'Toque na tela com o dedo para ligar o som'; this.soundTip.hidden = false; if (this.sys.box.on) setTimeout(() => { if (this.sys.box.on) this.soundTip.hidden = true; }, 7000); }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'O vídeo não começou. O Modo Pouca Energia do iPhone segura vídeos: desligue antes de entrar' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
   /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
   #watch(v) {
     clearTimeout(this.watchT); let tries = 0;
@@ -783,7 +815,7 @@ class Questub {
   #error(code) {
     const text = { 100: 'Este vídeo foi removido ou é privado.', 101: 'O dono deste vídeo não permite assistir fora do YouTube.', 150: 'O dono deste vídeo não permite assistir fora do YouTube.', 153: 'O YouTube não recebeu o endereço desta página. Abra o site por https://.' }[code] || (typeof code === 'string' ? code : 'O player do YouTube não conseguiu abrir este vídeo.');
     this.frame.querySelector('.qt-err')?.remove();
-    this.frame.append(h('div', { class: 'qt-err' }, text, h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${this.video?.id}`, target: '_blank', rel: 'noopener', text: 'Abrir no YouTube' })));
+    this.frame.append(h('div', { class: 'qt-err' }, text, this.sys.box.on ? null : h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${this.video?.id}`, target: '_blank', rel: 'noopener', text: 'Abrir no YouTube' })));
   }
 
   toggle() {
@@ -942,9 +974,11 @@ class Questub {
     this.win.el.classList.remove('playing');
   }
   #dispose() {
-    this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); this.soundOk = undefined;
-    try { this.yt?.destroy?.(); } catch { /* player já removido */ }
-    this.yt = null; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null; this.idle = false; clearTimeout(this.idleT); this.rightMode = 'rel';
+    this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); clearTimeout(this.lockT);
+    // Som liberado: o player fica guardado com a janela, e da próxima vez o vídeo já abre com som.
+    if (this.soundOk === true && this.yt?.loadVideoById) { try { this.yt.stopVideo(); } catch { /* player ocupado */ } if (this.idle) this.#setIdle(false); this.poster.classList.add('off'); }
+    else { this.soundOk = undefined; try { this.yt?.destroy?.(); } catch { /* player já removido */ } this.yt = null; this.shell = null; }
+    this.needTap = this.needStart = this.playing = this.started = false; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null; this.idle = false; clearTimeout(this.idleT); this.rightMode = 'rel';
   }
 
   /** Pedido por voz: abre, pesquisa e, com play, já toca o primeiro resultado. */
@@ -977,7 +1011,7 @@ class Browser {
     this.stack = []; this.pos = -1;
     this.url = textField(sys, { placeholder: 'Endereço ou assunto', label: 'Endereço ou pesquisa', iconName: 'globe', onSubmit: q => this.go(q) });
     this.body = h('div', { class: 'br-body' });
-    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
+    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (sys.box.on) return sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
     sys.wm.open({
       id, title: 'Navegador', size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } },
@@ -1008,7 +1042,7 @@ class Browser {
       let host; try { host = new URL(u); } catch { page.append(h('div', { class: 'empty', text: 'Endereço inválido.' })); return; }
       if (host.origin === location.origin) { page.append(h('div', { class: 'empty', text: 'Você já está aqui.' })); return; }
       const f = h('iframe', { src: u, sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups', referrerpolicy: 'strict-origin-when-cross-origin', title: host.hostname });
-      f.addEventListener('handtap', () => this.sys.toast('Use o dedo nesta página', 'O Safari não deixa a pinça agir dentro de outros sites.', 'hand'));
+      f.addEventListener('handtap', () => (this.sys.box.on ? this.sys.toast('Esta página é só para olhar', 'O Safari não deixa a pinça agir dentro de outros sites. A Wikipédia funciona inteira aqui.', 'globe') : this.sys.toast('Use o dedo nesta página', 'O Safari não deixa a pinça agir dentro de outros sites.', 'hand')));
       this.body.replaceChildren(f);
       return;
     }

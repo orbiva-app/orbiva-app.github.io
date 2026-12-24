@@ -196,7 +196,7 @@ export class RoomScan {
       h('div', { class: 'sc-bottom' }, this.loadBox, h('div', { class: 'sc-ring' }, this.ring, this.num), this.done, this.skip));
     this.hud.hidden = false;
   }
-  #say(title, sub = '', arrow = '') { if (this._said === title + sub + arrow) return; this._said = title + sub + arrow; this.title.textContent = title; this.sub.textContent = sub; this.arrow.className = 'sc-arrow ' + arrow; this.arrow.hidden = !arrow; }
+  #say(title, sub = '', arrow = '') { if (this._said === title + sub + arrow) return; this._said = title + sub + arrow; sub = this.sys.words(sub); this.title.textContent = title; this.sub.textContent = sub; this.arrow.className = 'sc-arrow ' + arrow; this.arrow.hidden = !arrow; }
   #chips(m) {
     if (!m) { for (const k in this.chip) { this.chip[k].classList.remove('on'); this.chip[k].lastChild.textContent = ''; } return; }
     const n = m.walls.length, big = m.cls.reduce((s, c) => s + (c === 3), 0) * (m.voxel || .08) ** 2;
@@ -269,7 +269,7 @@ export class RoomScan {
   }
   /** A primeira sala também mede a lente deste iPhone, que muda de modelo para modelo. */
   #lens(I) {
-    const L = I.lens; if (!L || L.edge && L.n < 20) return; const known = !!memo.get('hz.lens2'), was = this.lensK; this.lensK = L.k;
+    const L = I.lens; if (this.sys.wide || !L || L.edge && L.n < 20) return; const known = !!memo.get('hz.lens2'), was = this.lensK; this.lensK = L.k;
     if (L.n < (known ? 26 : 13) || !was || Math.abs(was - L.k) > .008 || this.lensDone) return; const e = L.k; this.lensDone = true; memo.set('hz.lens2', e.toFixed(3));
     if (Math.abs(e - 1) < (known ? .03 : .012)) return;
     const fov = 2 * Math.atan(Math.tan(this.sys.settings.cameraFov * D2R / 2) / e) / D2R; this.sys.set('cameraFov', Math.round(clamp(fov, 45, 95) * 10) / 10);

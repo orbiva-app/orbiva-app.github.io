@@ -34,6 +34,7 @@ const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
 
 /** Campo de visão da câmera principal do iPhone no lado maior do vídeo 16:9. */
 const CAMERA_FOV = 64;
+const VIDEO = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
   eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
@@ -285,6 +286,7 @@ class Dock {
       h('div', { class: 'dock-seg l' }, status),
       center,
       h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: art('voice') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: art('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
+    this.el.lastChild.append(h('button', { class: 'app-ic g-blue box-only', html: art('vrbox') + '<span class="tip">Ajustar ou sair do VR Box</span>', 'aria-label': 'Ajustar ou sair do VR Box', on: { click: () => sys.box.tune() } }));
     this.panel = new SpatialPanel(sys, this.el, { tilt: .16, lambda: 13 });
     this.#battery(); this.tick();
     setInterval(() => this.tick(), 5000);
@@ -384,7 +386,7 @@ class HorizonSystem {
 
     this.sound = new SoundFX(); this.sound.volume = this.settings.volume;
     this.gyro = new GyroscopeController(this.camera); this.gyro.smoothing = this.settings.smoothing;
-    this.hands = new HandTracker(this.video);
+    this.hands = new HandTracker(this.video); this.hands.head = { at: (t, q) => (this.gyro.active ? this.gyro.at(t - this.space.lag * 1000, q) : null), view: q => this.#facing(q) };
     this.handRenderer = new HandRenderer($('hands')); this.handRenderer.setStyle(this.settings.handStyle); this.handRenderer.sparks = this.settings.sparks;
     this.wm = new WindowManager(this);
     this.space = new RoomSpace(this);
@@ -404,6 +406,17 @@ class HorizonSystem {
     this.#ptBright(this.settings.ptBright); applySkin(this, this.settings.skin);
   }
   setSkin(id, at) { this.set('skin', id); applySkin(this, id, at); }
+
+  /* ---- câmera em uso ---- */
+  /** Ângulo da câmera ligada agora, no lado maior da imagem. */
+  get camFov() { return this.wide ? this.settings.wideFov : this.settings.cameraFov; }
+  /** Parte da imagem ampla que a câmera normal veria, de 0 a 1. */
+  get camCrop() { return this.wide ? Math.min(1, Math.tan(this.settings.cameraFov * DEG / 2) / Math.tan(this.settings.wideFov * DEG / 2)) : 1; }
+  /** Para onde o aparelho aponta na imagem que está na tela: sobre a câmera, a hora do quadro; no óculos e nos mundos, agora. */
+  #facing(q) {
+    const { gyro } = this; if (!gyro.active) return null;
+    return this.state.mode === 'mr' && !this.box.on ? gyro.at(this.hands.engine.cap - this.space.lag * 1000, q) : q.copy(gyro.smooth);
+  }
 
   /* ---- preferências ---- */
   #load() { try { return JSON.parse(localStorage.getItem('hz.settings')) || {}; } catch { return {}; } }
@@ -480,7 +493,7 @@ class HorizonSystem {
 
   async openCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('sem getUserMedia');
-    const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
+    const base = VIDEO;
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { exact: 'environment' }, ...base } }); }
     catch (err) {
@@ -489,10 +502,38 @@ class HorizonSystem {
     }
     const track = stream.getVideoTracks()[0];
     if (track.getSettings?.().facingMode === 'user') { track.stop(); throw new Error('frontal'); }   // nunca usar a frontal
-    this.video.srcObject = stream;
-    track.addEventListener('ended', () => { if (!document.hidden) this.#reopenCamera(); });
+    this.wide = ''; await this.#attach(stream);
+  }
+  async #attach(stream) {
+    const old = this.video.srcObject, track = this.track = stream.getVideoTracks()[0];
+    track.addEventListener('ended', () => { if (!document.hidden && this.track === track) this.#reopenCamera(); });
+    this.video.srcObject = stream; if (old && old !== stream) old.getTracks().forEach(t => t.stop());
     await this.video.play();
   }
+  /**
+   * Troca entre a câmera normal e a ultra-angular (0,5×). No VR Box o olho vê bem mais do que a câmera normal: com a ampla, as
+   * mãos continuam rastreadas quase até a borda da vista. Se o iPhone não tiver ou recusar, fica a de sempre.
+   */
+  async lens(wide) {
+    this.wantWide = !!wide; if (this.lensing || !this.state.camera) return; this.lensing = true;
+    try { while (this.wantWide !== !!this.wide) { if (!await (this.wantWide ? this.#widen() : this.#narrow())) break; this.#optics(); } }
+    catch (e) { console.info('[câmera]', e); if (this.track?.readyState !== 'live') await this.#reopenCamera(); this.#optics(); } finally { this.lensing = false; }
+  }
+  async #widen() {
+    if (this.noWide) return false; const { track } = this, z = track?.getCapabilities?.().zoom;
+    // Câmera dupla ou tripla: a mesma ligação chega a 0,5×, sem abrir outra.
+    if (z?.min <= .62) { try { await track.applyConstraints({ ...VIDEO, zoom: z.min, advanced: [{ zoom: z.min }] }); if ((track.getSettings().zoom ?? 1) <= .62) { this.wide = 'zoom'; return true; } } catch { /* tenta a lente separada */ } }
+    const all = await navigator.mediaDevices.enumerateDevices(), d = all.find(d => d.kind === 'videoinput' && /ultra/i.test(d.label) && !/front|selfie/i.test(d.label));
+    if (!d) { this.noWide = true; return false; }
+    try { await this.#attach(await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: d.deviceId }, ...VIDEO } })); this.wide = 'lens'; return true; }
+    catch (e) { this.noWide = true; throw e; }
+  }
+  async #narrow() {
+    if (this.wide === 'zoom') { await this.track.applyConstraints({ ...VIDEO, zoom: 1, advanced: [{ zoom: 1 }] }).catch(() => {}); if ((this.track.getSettings().zoom ?? 1) > .9) { this.wide = ''; return true; } }
+    await this.openCamera(); return true;
+  }
+  /** A lente mudou: o que depende do ângulo dela se ajusta, e as mãos recomeçam. */
+  #optics() { this.hands.engine.detailSize = this.wide ? Math.max(960, this.settings.detail) : this.settings.detail; this.hands.forget(); this.#applyFocal(); }
   /** Depois de voltar ao app: confere se a imagem anda mesmo. Parada ou preta, abre a câmera de novo. */
   async #wakeCamera() {
     const v = this.video, track = v.srcObject?.getVideoTracks()[0]; if (!track) return;
@@ -503,7 +544,7 @@ class HorizonSystem {
   }
   async #reopenCamera() {
     this.video.srcObject?.getTracks().forEach(t => t.stop());
-    try { await this.openCamera(); this.state.camera = true; } catch { this.toast('A câmera parou', 'Recarregue a página para reativar.', 'warn'); }
+    try { await this.openCamera(); this.state.camera = true; if (this.box.on && this.settings.boxWide) this.lens(true); } catch { this.toast('A câmera parou', 'Recarregue a página para reativar.', 'warn'); }
   }
 
   async startHands() {
@@ -576,7 +617,7 @@ class HorizonSystem {
     const { W, H, portrait } = this.view;
     if (this.state.mode === 'mr') {
       const vw = this.video.videoWidth || (portrait ? 720 : 1280), vh = this.video.videoHeight || (portrait ? 1280 : 720);
-      return Math.max(W / vw, H / vh) * Math.max(vw, vh) / 2 / Math.tan(this.settings.cameraFov * DEG / 2);
+      return Math.max(W / vw, H / vh) * Math.max(vw, vh) / 2 / Math.tan(this.camFov * DEG / 2);
     }
     return H / 2 / Math.tan((portrait ? 78 : 52) * DEG / 2);
   }
@@ -586,7 +627,7 @@ class HorizonSystem {
     const { W, H, f } = this.view, fov = 2 * Math.atan(H / 2 / f) / DEG;
     this.camera.aspect = W / H; this.camera.fov = fov; this.camera.updateProjectionMatrix();
     this.handRenderer.setFov(W / H, fov);
-    Object.assign(this.hands.view, { W, H, f, tan: this.box.on ? Math.tan(this.settings.cameraFov * DEG / 2) : 0 });
+    Object.assign(this.hands.view, { W, H, f, tan: this.box.on ? Math.tan(this.camFov * DEG / 2) : 0, gain: this.box.on ? (this.wide ? 1.12 : 1.4) : 1.16 });
   }
   /** Mede tudo de novo e arruma janelas, barra e teclado. */
   refit() { this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); this.dock.layout(true); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); }
@@ -690,7 +731,6 @@ class HorizonSystem {
   }
   /** el: o ícone tocado, de onde a janela vai nascer. */
   launch(id, el = this.dock?.icons[id]) {
-    if (this.box.on && id === 'scan') return this.toast('Escaneie fora do óculos', 'Saia do modo VR Box, escaneie a sala com o celular na mão e volte.', 'scan');
     this.keyboard.close(); this.origin = this.#originOf(id, el);
     if (!STAYS.has(id)) this.apps.questub.tuck();                    // o vídeo que está tocando vira miniatura no canto
     this.apps.launch(id);
@@ -726,13 +766,18 @@ class HorizonSystem {
   /** Arraste na tela. Com o mundo preso à sala, gira só as janelas. */
   look(dYaw, dPitch) { if (this.gyro.active && this.space.anchored) this.turnPanels(dYaw); else this.gyro.addLook(dYaw, dPitch); }
   turnPanels(d) { this.wm.turn(d); for (const p of [this.dock?.panel, this.keyboard?.panel]) if (p) { p.goal.yaw += d; p.now.yaw += d; } if (this.dock) this.dock.yaw = (this.dock.yaw ?? 0) + d; }
+  /** Dentro do óculos ninguém alcança a tela: as frases que falam do dedo nela saem dos avisos e das dicas. */
+  words(t) {
+    if (!this.box.on || !t) return t; const all = t.match(/[^.!?]+[.!?]*\s*/g) || [t], fit = all.filter(s => !/(com o|o|um|dois) dedos? (na tela|também|toca|move)|com o dedo|toque na tela|risque a tela|tela do iPhone|iPhone apoiado/i.test(s));
+    return fit.length ? fit.join('').trim() : t;
+  }
   hint(text, ms = 4000) {
-    const el = $('hint'); el.textContent = text; el.classList.add('show');
+    const el = $('hint'); el.textContent = this.words(text); el.classList.add('show');
     el.classList.toggle('low', this.wm.visible.some(w => w.opts.anchor === 'top'));     // não cobre as paletas do topo
     clearTimeout(this._hintT); this._hintT = setTimeout(() => el.classList.remove('show'), ms);
   }
   toast(title, body = '', ic = 'check', { ms = 4600, progress = false } = {}) {
-    const p = h('span', { text: body }), bar = progress ? h('progress', { max: 1, value: 0 }) : null;
+    const p = h('span', { text: this.words(body) }), bar = progress ? h('progress', { max: 1, value: 0 }) : null;
     const el = h('div', { class: 'toast' + (ic === 'warn' ? ' warn' : ''), html: icon(ic) }); el.append(h('b', { text: title }), p, bar || '');
     const box = $('toasts');
     while (box.children.length > 2) box.firstChild.remove();
@@ -780,6 +825,7 @@ class HorizonSystem {
     this.gyro.update(dt);
     this.space.update(dt);
     this.camera.updateMatrixWorld();
+    this.hands.view.late = this.state.mode === 'vr' ? .02 : 0;             // nos mundos não há imagem da câmera com que casar: a mão adianta também o atraso dela
     this.hands.update(dt, now); const box = this.box.on ? this.box : null; box?.update(dt, now);
     this.interaction.update(dt); box?.aim();
     for (const fn of this.updaters) fn(dt, now);

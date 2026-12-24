@@ -89,7 +89,7 @@ export class VirtualKeyboard {
     this.rows = h('div');
     this.el = h('div', { class: 'vk' }, h('div', { class: 'vk-seg' },
       h('div', { class: 'vk-top' }, this.preview,
-        h('button', { class: 'btn', html: icon('phone') + 'iPhone', 'aria-label': 'Usar o teclado do iPhone', on: { click: e => this.#toNative(e) } }),
+        h('button', { class: 'btn no-box', html: icon('phone') + 'iPhone', 'aria-label': 'Usar o teclado do iPhone', on: { click: e => this.#toNative(e) } }),
         h('button', { class: 'btn', html: icon('close'), 'aria-label': 'Fechar teclado', on: { click: () => this.close() } })),
       this.rows));
     this.panel = new SpatialPanel(sys, this.el, { tilt: .28, lambda: 16 });
@@ -126,7 +126,7 @@ export class VirtualKeyboard {
 
   #toNative(e) {
     const f = this.field;
-    if (this.sys.box.on || !(e.isTrusted || e.fromTouch)) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
+    if (!(e.isTrusted || e.fromTouch)) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
     this.sys.nativeInput.open(f);
   }
 

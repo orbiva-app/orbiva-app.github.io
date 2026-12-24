@@ -4,6 +4,8 @@
  *   HandEngine     MediaPipe HandLandmarker (worker, com reserva na thread principal)
  *   Glide          movimento contínuo entre detecções, com a mão se movendo como uma peça só
  *   HandState      uma mão: pinça com histerese, gestos, cursor estável e ossos de tamanho fixo
+ *   Lessons        aprende com o uso o quanto os dedos desta pessoa fecham
+ *   FrameClock     a que horas a luz do quadro que está na tela entrou na câmera
  *   HandTracker    associa detecções às mãos e emite gestos entre as duas
  *   HandRenderer   mãos translúcidas, raio e cursor em WebGL
  *
@@ -22,17 +24,54 @@ export function tunePinch(closed) {
   if (!(closed > 0 && closed < .6)) return;
   PINCH.on = Math.min(.42, Math.max(.24, closed + .13)); PINCH.soft = PINCH.on + .09; PINCH.off = PINCH.on + .15;
 }
-try { tunePinch(parseFloat(localStorage.getItem('hz.pinch'))); } catch { /* sem armazenamento */ }
+/**
+ * Aprende com o uso. Guarda até onde os dedos fecham em cada pinça que deu certo e percebe quando a pessoa tenta
+ * pinçar e o detector não aceita. Cada modo tem a sua medida: no VR Box a câmera vê a mão de outro ângulo e menor.
+ */
+export const Lessons = {
+  key: 'hz.pinch', deep: [], miss: 0, missT: -1e9,
+  use(box) { this.key = box ? 'hz.pinchBox' : 'hz.pinch'; this.deep.length = this.miss = 0; let v = NaN; try { v = parseFloat(localStorage.getItem(this.key) ?? localStorage.getItem('hz.pinch')); } catch { /* sem armazenamento */ } tunePinch(v > 0 ? v : .2); },
+  save(closed) { tunePinch(closed); try { localStorage.setItem(this.key, closed.toFixed(3)); } catch { /* sem armazenamento */ } },
+  /** Uma pinça completa. Vale a mais folgada das últimas (sem contar as raras): apertar mais nunca deixa de funcionar. */
+  hit(closest) { this.miss = 0; this.deep.push(closest); if (this.deep.length > 10) this.deep.shift(); if (this.deep.length < 6) return; const p = [...this.deep].sort((a, b) => a - b)[this.deep.length - 2], want = clamp(p, .17, .29), now = PINCH.on - .13; if (Math.abs(want - now) > .012) this.save(now + (want - now) * .35); },
+  /** Dedos que fecharam depressa, quase encostaram e abriram. Duas vezes seguidas é uma pinça que não está sendo aceita. */
+  near(t) { this.miss = t - this.missT < 4000 ? this.miss + 1 : 1; this.missT = t; if (this.miss < 2) return; this.miss = 0; this.save(Math.min(.29, PINCH.on - .13 + .03)); },
+};
 const HOLD_MENU_S = 1.2;
 const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
-/** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s) e velocidade de mão parada. */
-export const FLOW = { vel: 18, far: .16, gain: .8, spring: .044, still: .1 };
+/** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s), velocidade de mão parada, e quanto e quão rápido seguir a curva do movimento. */
+export const FLOW = { vel: 24, far: .16, gain: .75, spring: .038, still: .13, acc: .85, turn: 16 };
 const JUMP = 5;                    // mais rápido que isso (telas por segundo) não é a mesma mão andando: é uma mão nova
 const REAL_PALM_M = .095;          // punho até a base do dedo médio
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const TAU = Math.PI * 2;
+try { tunePinch(parseFloat(localStorage.getItem('hz.pinch'))); } catch { /* sem armazenamento */ }
+
+/**
+ * Leva um ponto da imagem (a[i], a[i + 1], maior lado = 1) para onde ele aparece depois que a cabeça gira.
+ * m: giro 3×3 por linhas, da vista antiga para a nova. V: a vista em uso.
+ */
+function spin(m, V, a, i) {
+  const U = Math.max(V.W, V.H), X = (a[i] * U - V.W / 2) / V.f, Y = (V.H / 2 - a[i + 1] * U) / V.f, z = m[8] - m[6] * X - m[7] * Y; if (z < .15) return;
+  a[i] = ((m[0] * X + m[1] * Y - m[2]) / z * V.f + V.W / 2) / U; a[i + 1] = (V.H / 2 - (m[3] * X + m[4] * Y - m[5]) / z * V.f) / U;
+}
+
+/**
+ * Quando a luz do quadro que está na tela entrou na câmera. Sem essa informação, vale o relógio do próprio vídeo, que não
+ * atrasa quando a página engasga: a menor diferença entre os dois relógios é a de um quadro que chegou sem espera, e ela
+ * sobe bem devagar, para acompanhar a deriva.
+ */
+export class FrameClock {
+  constructor() { this.m = -1; this.o = 0; }
+  at(now, md) {
+    if (md?.captureTime && now - md.captureTime > 0 && now - md.captureTime < 400) return md.captureTime;
+    const m = (md?.mediaTime || 0) * 1000; if (!m) return now - 45;
+    const o = now - m; if (this.m < 0 || m < this.m || o - this.o > 1500) this.o = o; else this.o = Math.min(o, this.o + (m - this.m) * .002);
+    this.m = m; return m + this.o - 45;
+  }
+}
 
 /* ------------------------------------------------------------------ filtro */
 
@@ -95,6 +134,7 @@ class HandEngine {
     this.detailSize = 640;           // lado maior do quadro enviado ao detector
     this.busy = false; this.flying = 0; this.lastFrame = -1; this.lastSent = 0; this.errors = 0; this.maxHands = 2;
     this.stats = { hz: 0, ms: 0 };
+    this.clock = new FrameClock(); this.cap = 0; this.caps = new Map();      // hora da captura do quadro na tela e dos que estão no detector
     this._gen = 0;
     document.addEventListener('visibilitychange', () => { this.lastSent = performance.now(); });   // tempo em segundo plano não conta como travamento
   }
@@ -174,7 +214,7 @@ class HandEngine {
         this.landmarker = await HandLandmarker.createFromOptions(files, {
           ...options, baseOptions: { modelAssetBuffer: new Uint8Array(model.slice(0)), delegate },
         });
-        this.mode = 'main'; this.delegate = delegate; this.busy = false;
+        this.mode = 'main'; this.delegate = delegate; this.busy = false; this.#watch();
         return;
       } catch (err) { last = err; }
     }
@@ -202,16 +242,16 @@ class HandEngine {
     const s = this.stats, now = performance.now();
     s.ms += (ms - s.ms) * .1;
     if (s.last) s.hz += (1000 / Math.max(1, now - s.last) - s.hz) * .08;
-    s.last = now;
+    s.last = now; const cap = this.caps.get(time) ?? time - 45; this.caps.delete(time);
     if (this.asleep || time < (this.since || 0)) return;          // foto tirada antes de o app sair da tela
-    this.onResult(result, time);
+    this.onResult(result, time, cap);
     if (this.mode === 'worker') this.#judge(ms);
   }
 
   /** Cada quadro novo da câmera segue na hora para o detector, sem esperar o próximo quadro da tela. */
   #watch() {
     const v = this.video; if (!v.requestVideoFrameCallback || this.watching) return; this.watching = true;
-    const step = () => { if (this.mode !== 'worker') { this.watching = false; return; } v.requestVideoFrameCallback(step); this.#next(); }; v.requestVideoFrameCallback(step);
+    const step = (now, md) => { if (this.mode === 'off') { this.watching = false; return; } this.cap = this.clock.at(now, md); v.requestVideoFrameCallback(step); if (this.mode === 'worker') this.#next(); }; v.requestVideoFrameCallback(step);
   }
   #next() { if (this.gate?.() !== false) this.pump(performance.now()); }
   /** Quantas mãos procurar. Com uma só, o detector não gasta tempo atrás da segunda e fica bem mais rápido. */
@@ -227,6 +267,7 @@ class HandEngine {
     const gap = this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
     if (now - this.lastSent < gap) return;
     this.lastFrame = v.currentTime; this.lastSent = now; this.flying++; this.busy = this.mode === 'main' || this.flying > 1;
+    if (this.caps.size > 8) this.caps.clear(); this.caps.set(now, now - this.cap < 400 ? this.cap : now - 45);
 
     if (this.mode === 'main') {
       try {
@@ -282,7 +323,7 @@ class Glide {
   constructor() {
     this.C = new Float64Array(3); this.vC = new Float64Array(3); this.rC = new Float64Array(3); this.sC = new Float64Array(3); this.wC = new Float64Array(3);
     this.Q = new Float64Array(63); this.vQ = new Float64Array(63); this.rQ = new Float64Array(63); this.sQ = new Float64Array(63); this.wQ = new Float64Array(63);
-    this.speed = 0; this.team = TEAMS.map(() => 0); this.late = 0; this.lateT = TEAMS.map(() => 0);
+    this.aC = new Float64Array(3); this.speed = 0; this.team = TEAMS.map(() => 0); this.late = 0; this.lateT = TEAMS.map(() => 0);
   }
   /** Separa os 21 pontos em centro, tamanho (logaritmo) e forma. */
   #split(p, C, Q) {
@@ -291,16 +332,21 @@ class Glide {
     const S = Math.max(.006, Math.sqrt(r / 5)); C[0] = x; C[1] = y; C[2] = Math.log(S);
     for (let i = 0; i < 63; i += 3) { Q[i] = (p[i] - x) / S; Q[i + 1] = (p[i + 1] - y) / S; Q[i + 2] = p[i + 2] / S; }
   }
+  /** A cabeça girou: tudo o que está guardado passa para a vista nova. O que sobra de movimento é só o da mão. */
+  turn(m, V) {
+    for (const a of [this.C, this.rC, this.sC]) spin(m, V, a, 0);
+    const l = Math.hypot(m[0], m[3]) || 1, c = m[0] / l, s = m[3] / l; if (Math.abs(s) > .0015) for (const a of [this.Q, this.rQ, this.sQ]) for (let i = 0; i < 63; i += 3) { const x = a[i], y = a[i + 1]; a[i] = c * x + s * y; a[i + 1] = c * y - s * x; }
+  }
   /** Onde a palma deve estar agora, para comparar com a próxima leitura. */
   guess(gap) { const k = Math.min(gap, .2); return [this.C[0] + this.vC[0] * k, this.C[1] + this.vC[1] * k]; }
   reset(p) {
     this.#split(p, this.rC, this.rQ); this.C.set(this.rC); this.sC.set(this.rC); this.Q.set(this.rQ); this.sQ.set(this.rQ);
-    for (const a of [this.vC, this.wC, this.vQ, this.wQ]) a.fill(0); this.speed = this.late = 0; this.team.fill(0); this.lateT.fill(0);
+    for (const a of [this.vC, this.wC, this.vQ, this.wQ, this.aC]) a.fill(0); this.speed = this.late = 0; this.team.fill(0); this.lateT.fill(0);
   }
   feed(p, step) {
     const c = this._c ??= new Float64Array(3), q = this._q ??= new Float64Array(63), k = 1 - Math.exp(-step * FLOW.vel); this.#split(p, c, q); const S = Math.exp(c[2]);
     const pass = speed => { const r = TAU * (1.4 + 45 * speed) * step; return r / (r + 1); }, lag = speed => Math.min(.05, 1 / (TAU * (1.4 + 45 * speed)));
-    for (let i = 0; i < 3; i++) { this.vC[i] += ((c[i] - this.rC[i]) / step - this.vC[i]) * k; this.rC[i] = c[i]; }
+    const ka = 1 - Math.exp(-step * FLOW.turn); for (let i = 0; i < 3; i++) { const v = this.vC[i]; this.vC[i] += ((c[i] - this.rC[i]) / step - v) * k; this.rC[i] = c[i]; this.aC[i] += ((this.vC[i] - v) / step - this.aC[i]) * ka; }
     this.speed = Math.hypot(this.vC[0], this.vC[1], this.vC[2] * S); const a = pass(this.speed); this.late = lag(this.speed);
     for (let i = 0; i < 3; i++) this.C[i] += (c[i] - this.C[i]) * a;
     TEAMS.forEach((T, n) => {
@@ -312,7 +358,7 @@ class Glide {
   step(dt, lead, out) {
     const w = 2 / FLOW.spring, x = w * dt, ease = 1 / (1 + x + .48 * x * x + .235 * x * x * x), sure = v => v * v / (v * v + FLOW.still * FLOW.still);
     const go = (s, v, i, goal) => { const off = s[i] - goal, tmp = (v[i] + w * off) * dt; v[i] = (v[i] - w * tmp) * ease; s[i] = goal + (off + tmp) * ease; };
-    const kc = sure(this.speed) * (lead + this.late); for (let i = 0; i < 3; i++) go(this.sC, this.wC, i, this.C[i] + clamp(this.vC[i] * kc, -.3, .3));
+    const kc = sure(this.speed) * (lead + this.late); const T = lead + this.late, bend = i => (i < 2 ? clamp(this.aC[i] * FLOW.acc * (1 / FLOW.vel + T / 2), -.6, .6) : 0); for (let i = 0; i < 3; i++) go(this.sC, this.wC, i, this.C[i] + clamp((this.vC[i] + bend(i)) * kc, -.3, .3));
     TEAMS.forEach((T, n) => { const kq = sure(this.team[n]) * (Math.min(lead, .07) * .6 + this.lateT[n]); for (const j of T) for (let i = j * 3; i < j * 3 + 3; i++) go(this.sQ, this.wQ, i, this.Q[i] + clamp(this.vQ[i] * kq, -.45, .45)); });
     const S = Math.exp(this.sC[2]); for (let i = 0; i < 63; i += 3) { out[i] = this.sC[0] + this.sQ[i] * S; out[i + 1] = this.sC[1] + this.sQ[i + 1] * S; out[i + 2] = this.sQ[i + 2] * S; }
   }
@@ -353,7 +399,16 @@ export class HandState {
 
     // Preenchido pela interação e lido pelo desenho do cursor.
     this.hold = 0; this.hot = false; this.snap = null; this.snapX = this.snapY = 0; this.ping = 0; this.hitDist = 2; this.pointing = true;
-    this.mismatch = 0;
+    this.mismatch = 0; this.armed = false; this.rearm = 1; this.freeAt = 0; this.dip = null; this.rim = false; this.wasOpen = 1;
+  }
+
+  /** A cabeça (ou o celular) girou desde o último quadro. A mão, a mira e a trava da pinça continuam no mesmo lugar do mundo. */
+  turn(m, V) {
+    const U = Math.max(V.W, V.H), G = this.glide, bx = G.sC[0], by = G.sC[1], g = V.gain || 1.16, t = this._t ??= [0, 0], px = o => { t[0] = o.x / U; t[1] = o.y / U; spin(m, V, t, 0); o.x = t[0] * U; o.y = t[1] * U; };
+    G.turn(m, V); for (const a of [this.fImage.x, this.pts]) for (let i = 0; i < 63; i += 3) spin(m, V, a, i);
+    const hx = (G.sC[0] - bx) * g, hy = (G.sC[1] - by) * g, cx = this.cursor.x, cy = this.cursor.y;
+    this.fCursor.x[0] += hx; this.fCursor.x[1] += hy; px(this.cursor); for (const q of this.hist) px(q); if (this.lock) px(this.lock);
+    this.offset.x += this.cursor.x - cx - hx * U; this.offset.y += this.cursor.y - cy - hy * U;
   }
 
   /** Nova detecção. lm e wl vêm do MediaPipe; map() converte para unidades da tela. */
@@ -361,13 +416,14 @@ export class HandState {
     let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of lm) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
     const bx = lm[0].x + (lm[0].x - lm[9].x) * 1.6, by = lm[0].y + (lm[0].y - lm[9].y) * 1.6;
     this.area = [Math.min(x0, bx) - .03, Math.min(y0, by) - .04, Math.max(x1, bx) + .03, Math.max(y1, by) + .04];
+    this.rim = Math.min(x0, y0, 1 - x1, 1 - y1) < .02;
     const appeared = !this.visible; this.out = lm.reduce((n, q) => n + (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1), 0);
     for (let i = 0; i < 21; i++) {
       map(lm[i], this.imageIn, i * 3);
       const w = wl?.[i] ?? lm[i];
       this.worldIn[i * 3] = w.x; this.worldIn[i * 3 + 1] = w.y; this.worldIn[i * 3 + 2] = w.z;
     }
-    if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; }
+    if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; this.armed = false; this.rearm = PINCH.on + .07; this.freeAt = 1e12; this.dip = null; }
     const G = this.glide, gap = (t - this.lastSeen) / 1000; let fresh = appeared || this.fresh;
     if (!fresh) {                         // sumiu num canto e voltou em outro antes de dar por perdida: surge no lugar novo, sem atravessar a tela
       const [gx, gy] = G.guess(gap); let x = 0, y = 0; for (const i of BASE) { x += this.imageIn[i * 3] / 5; y += this.imageIn[i * 3 + 1] / 5; }
@@ -419,9 +475,15 @@ export class HandState {
     // Fecha encostando, ou num movimento de pinça que parou quase encostado (cada mão mede um pouco diferente).
     // Solta em relação ao ponto mais fechado daquela pinça, para não escapar no meio de um arraste.
     const confirm = this.rate < 15 ? 1 : 2;            // detector lento: uma leitura já basta
+    // Uma pinça só começa com os dedos vindo de abertos: mão que aparece já fechada ou que treme no limite ao soltar não vira um segundo clique.
     if (!this.pinching) {
+      if (!this.armed && (this.ratio > this.rearm || (t > this.freeAt && this.ratio > PINCH.on + .05))) this.armed = true;
+      this.wasOpen = Math.max(this.ratio, this.wasOpen - step * .9);
       const stopped = before - this.ratio < .02 && this.ratio < PINCH.soft && this.fall > 1.3;
-      this._pinchVotes = (this.ratio < PINCH.on || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
+      this._pinchVotes = this.armed && (this.ratio < PINCH.on || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
+      // Quase pinça: fechou depressa, chegou perto e abriu de novo.
+      if (this.armed && this.fall > 1 && this.ratio < PINCH.on + .15 && !this.fist && !this.dip) this.dip = { low: this.ratio, t, from: this.wasOpen };
+      if (this.dip) { this.dip.low = Math.min(this.dip.low, this.ratio); if (t - this.dip.t > 520 || this.fist) this.dip = null; else if (this.ratio > this.dip.low + .16) { if (this.dip.from > this.dip.low + .28) Lessons.near(t); this.dip = null; } }
       if (this._pinchVotes >= confirm || (this._pinchVotes && (this.ratio < PINCH.on - .1 || (this.ratio < PINCH.on && this.fall > 2.2)))) { this.closest = this.ratio; this.#setPinch(true, t); }
     } else {
       this.closest = Math.min(this.closest, this.ratio);
@@ -464,7 +526,8 @@ export class HandState {
   }
 
   #setPinch(on, t) {
-    this.pinching = on; this._pinchVotes = 0;
+    this.pinching = on; this._pinchVotes = 0; this.dip = null;
+    if (on) this.pinchT = t; else { this.armed = false; this.rearm = Math.min(.58, Math.max(PINCH.off + .06, this.closest + .22)); this.freeAt = t + 230; const held = t - this.pinchT; if (held > 70 && held < 1200 && this.wasOpen > this.closest + .28) Lessons.hit(this.closest); this.wasOpen = this.ratio; }
     if (on) {
       // Fechar os dedos puxa a mira: volta para onde ela estava quando eles começaram a fechar.
       let past = this.cursor;
@@ -484,14 +547,15 @@ export class HandState {
 
   /** A cada quadro desenhado. */
   update(dt, now, view, grace = LOST_GRACE_MS) {
-    if (this.visible && now - this.lastSeen > (this.pinching ? grace * 1.6 : grace)) this.lose();
+    // Quem some no meio da imagem foi o detector que perdeu, e volta logo. Quem some na borda saiu mesmo.
+    if (this.visible && now - this.lastSeen > grace * (this.lock?.broken ? 2.6 : this.pinching ? 1.8 : this.rim ? 1 : 1.5)) this.lose();
     const seen = this.visible ? clamp(1.5 - this.out / 9, 0, 1) : 0;                    // quase toda fora da imagem: vai apagando
     this.alpha += (seen - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
     if (!this.visible) { if (this.alpha < .01) this.alpha = 0; return; }
 
     // A detecção chega atrasada e em saltos. Leva cada ponto até onde ele já deve estar agora, pela velocidade,
     // e segue esse alvo com uma mola sem oscilação: o movimento sai contínuo e colado na mão de verdade.
-    const s = this.shown, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring;
+    const s = this.shown, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring + (view.late || 0);
     this.glide.step(dt, lead, s);
 
     // Profundidade pela perspectiva: palma maior na imagem = mão mais perto.
@@ -503,7 +567,7 @@ export class HandState {
     const vx = (s[15] + s[27]) / 2 - s[0], vy = (s[16] + s[28]) / 2 - s[1];
     this.aim.x = vx; this.aim.y = vy;
     let cx = ((s[15] + s[6]) / 2 + vx * 1.4) * U, cy = ((s[16] + s[7]) / 2 + vy * 1.4) * U;
-    const gain = view.tan ? 1.4 : 1.16;                            // no VR Box a câmera vê menos que o olho: a mira anda um pouco mais que a mão
+    const gain = view.gain || 1.16;                                // no VR Box a câmera vê menos que o olho: a mira anda um pouco mais que a mão
     cx = view.W / 2 + (cx - view.W / 2) * gain;
     cy = view.H / 2 + (cy - view.H / 2) * gain;
     this.fCursor.filter([cx / U, cy / U], now / 1000, this._c ??= new Float32Array(2));
@@ -575,7 +639,9 @@ export class HandTracker {
     this.view = { W: 1, H: 1, f: 1 };
     this.video = video;
     this.enabled = true;
-    this.engine = new HandEngine(video, (r, t) => this.ingest(r, t)); this.engine.gate = () => this.enabled && !this.locked;
+    this.head = null;                     // { at(hora, saída), view(saída) }: para onde o aparelho aponta. Quem liga é o sistema
+    this._ref = new THREE.Quaternion(); this._qa = new THREE.Quaternion(); this._qb = new THREE.Quaternion(); this._mat = new THREE.Matrix4(); this.held = false;
+    this.engine = new HandEngine(video, (r, t, cap) => this.ingest(r, t, cap)); this.engine.gate = () => this.enabled && !this.locked;
     this.pairEvents = [];
     this._tap = { inside: false, last: 0 };
     this.everSeen = false;
@@ -590,23 +656,35 @@ export class HandTracker {
   forget() { for (const h of this.hands) { if (h.visible) h.lose(); h.alpha = 0; h.fresh = true; h.first = null; } this._tap.inside = false; }
   setEnabled(on) { this.enabled = on; if (!on) for (const h of this.hands) if (h.visible) h.lose(); }
 
-  /** Aceita um resultado no formato do HandLandmarker. */
-  ingest(result, t) {
+  /** Giro da vista `from` para a vista `to`, por linhas. */
+  #between(from, to) { const e = this._mat.makeRotationFromQuaternion(this._qb.copy(to).invert().multiply(from)).elements; return [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]]; }
+  /** Desconta o giro da cabeça desde o quadro anterior: sem isso, virar o rosto arrasta a mão e a mira. */
+  #ride() {
+    const q = this.head?.view(this._qa); if (!q) { this.held = false; return; }
+    if (this.held) { const a = this._ref.angleTo(q); if (a > .5) for (const h of this.hands) h.fresh = true; else if (a > 2e-5) { const m = this.#between(this._ref, q); for (const h of this.hands) if (h.visible) h.turn(m, this.view); } }
+    this._ref.copy(q); this.held = true;
+  }
+
+  /** Aceita um resultado no formato do HandLandmarker. t: quando foi enviado. cap: quando a luz entrou na câmera. */
+  ingest(result, t, cap = t - 45) {
     if (!this.enabled || this.locked) return;
     const { W, H } = this.view, U = Math.max(W, H);
     const vw = this.video.videoWidth || W, vh = this.video.videoHeight || H;
     const { f, tan } = this.view, scale = tan ? 2 * f * tan / Math.max(vw, vh) : Math.max(W / vw, H / vh);     // mesmo corte do object-fit: cover; no VR Box, a mão fica no ângulo em que está de verdade
     const ox = (vw * scale - W) / 2, oy = (vh * scale - H) / 2;
+    const past = this.held && this.head.at(cap, this._qa), turned = past && past.angleTo(this._ref) > 1e-4 ? this.#between(past, this._ref) : null;      // a foto é de instantes atrás: a cabeça já pode ter girado
     const map = (p, out, o) => {
       out[o] = (p.x * vw * scale - ox) / U;
       out[o + 1] = (p.y * vh * scale - oy) / U;
       out[o + 2] = p.z * vw * scale / U;
+      if (turned) spin(turned, this.view, out, o);
     };
 
     const found = (result.landmarks || []).slice(0, 2).map((lm, i) => {
       const c = [0, 0, 0]; map(lm[9], c, 0);
       const cat = (result.handedness || result.handednesses)?.[i]?.[0];
-      return { lm, wl: result.worldLandmarks?.[i], x: c[0], y: c[1], label: (cat?.categoryName || 'Right').toLowerCase() };
+      const w = [0, 0, 0]; map(lm[0], w, 0);
+      return { lm, wl: result.worldLandmarks?.[i], x: c[0], y: c[1], size: Math.hypot(c[0] - w[0], c[1] - w[1]), label: (cat?.categoryName || 'Right').toLowerCase() };
     });
 
     // Associa por continuidade e rótulo juntos: um rótulo que pisca não troca as mãos.
@@ -622,7 +700,7 @@ export class HandTracker {
       const [a, b] = found;
       const straight = cost(a, this.left) + cost(b, this.right), swapped = cost(a, this.right) + cost(b, this.left);
       // Duas detecções da mesma mão física: fica só uma.
-      if (Math.hypot(a.x - b.x, a.y - b.y) < .035) pairs = [[a, cost(a, this.left) < cost(a, this.right) ? this.left : this.right]];
+      if (Math.hypot(a.x - b.x, a.y - b.y) < clamp(Math.max(a.size, b.size) * .4, .012, .035)) pairs = [[a, cost(a, this.left) < cost(a, this.right) ? this.left : this.right]];
       else pairs = straight <= swapped ? [[a, this.left], [b, this.right]] : [[a, this.right], [b, this.left]];
     }
     for (const [d, h] of pairs) {
@@ -665,7 +743,7 @@ export class HandTracker {
     // Em aparelhos lentos, a tolerância acompanha o intervalo entre detecções para a mão não piscar.
     const hz = this.engine.stats.hz, grace = hz > .5 ? clamp(2600 / hz, LOST_GRACE_MS, 1200) : LOST_GRACE_MS;
     const { W, H } = this.view; if (W !== this._W || H !== this._H) { this._W = W; this._H = H; for (const h of this.hands) h.fresh = true; }      // girou o aparelho ou a barra do Safari sumiu: as medidas antigas não valem
-    for (const h of this.hands) h.update(dt, now, this.view, grace);
+    this.#ride(); for (const h of this.hands) h.update(dt, now, this.view, grace);
   }
 }
 

@@ -105,7 +105,7 @@ export class Cinema {
     const el = this.app.screen; if (!on) { delete el.dataset.drag; el.__drag = null; return; }
     let s0, moved; el.dataset.drag = '';
     el.__drag = {
-      start: p => { if (p.source !== 'hand') return false; s0 = { x: p.x, y: p.y }; moved = false; this.#grab(); },
+      start: p => { if (p.source !== 'hand') return false; if (this.moving) { this.#let(); return false; } s0 = { x: p.x, y: p.y }; moved = false; this.#grab(); },
       move: p => { const dx = p.x - s0.x, dy = p.y - s0.y; if (!moved && Math.hypot(dx, dy) < 22) return; if (!moved) { moved = true; s0 = { x: p.x, y: p.y }; this.#grab(); this.sys.sound.play('grab'); return; } this.#drag(dx * 1.35, dy * 1.35); },
       end: () => { if (moved) this.#settle(); else { const on = !this.app.shownControls; this.app.controls(on); this.showT = performance.now(); if (on) this.#reach(); } },
     };
@@ -126,7 +126,7 @@ export class Cinema {
     if (this.dragged && !this.pinch && !this.touches.size) this.#settle();
     if (this.pinch && this.touches.size < 2) { const { twist } = this.pinch; this.pinch = null; if (Math.abs(twist) > .6) { this.rotate(twist > 0 ? -1 : 1); if (this.touches.size) return; } this.say(this.#label(), 1500, false); this.sys.set('cineSize', +this.size.toFixed(2)); }
     if (this.touches.size || this.dragged || e.type === 'pointercancel') return;
-    if (this.moving) { this.moving = false; this.say('Tela presa aqui', 1800, false); this.sys.sound.play('release'); return; }
+    if (this.moving) { this.#let(); return; }
     if (!this.box.hidden) { this.#hideSheet(); return; }
     if (this.locked) this.say('Mãos bloqueadas', TIP_MS, true, 'A engrenagem desbloqueia');
     else { const on = !this.app.shownControls; this.app.controls(on); if (on) this.#reach(); this.showT = performance.now(); }
@@ -166,7 +166,8 @@ export class Cinema {
     this.say({ front: 'Tela na sua frente', ceiling: 'Tela no teto', side: 'Tela deitada' }[where], 4200, false, { front: '', ceiling: 'Deite e aponte o iPhone para cima', side: 'Deite de lado. Se ficou ao contrário, toque em Girar' }[where]);
   }
   /** A tela fica presa ao olhar até o próximo toque. */
-  carry() { this.moving = true; this.#hideSheet(); this.say('Olhe para onde quer a tela', 9000, false, 'Toque para soltar'); }
+  carry() { this.moving = true; this.calm = -1.2; this.#hideSheet(); this.say('Olhe para onde quer a tela', 9000, false, this.sys.box.on ? 'Pince, ou pare a cabeça, para soltar' : 'Toque para soltar'); }
+  #let() { this.moving = false; this.say('Tela presa aqui', 1800, false); this.sys.sound.play('release'); }
 
   /** Tamanho 1 = a tela encosta nas bordas da vista. Maior que isso, dá para passear o olhar por ela, como no cinema. */
   fit() {
@@ -237,6 +238,8 @@ export class Cinema {
     if (!this.win) return;
     this.t += dt; const now = performance.now(), A = this.app, C = this.sys.camera.quaternion, h = this.half, held = this.touches.size > 0;
     this.slow.slerp(C, 1 - Math.exp(-dt / SLOW_S));
+    // No óculos, sem mãos à vista, parar de mexer a cabeça também solta a tela.
+    if (this.moving && this.sys.box.on) { const w = this.last ? C.angleTo(this.last) / Math.max(dt, .001) : 1; (this.last ??= C.clone()).copy(C); this.calm = w < .07 || this.calm < 0 ? this.calm + dt : 0; if (this.calm > 1.5) this.#let(); }
     if (A.spherical || this.moving) { this.#orient(this.#look(), this.anchor); if (A.spherical) this.shown.copy(this.anchor); }      // vídeo 360° ou tela presa ao olhar
     else if (!held && this.sys.settings.cineHold === 'follow') {
       const goal = this.#orient(this.#look(), this._a), off = this.anchor.angleTo(goal); if (off > LOOSE) this.anchor.slerp(goal, (1 - Math.exp(-dt * 3.2)) * (off - LOOSE) / off);

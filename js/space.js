@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { Volume } from './room-map.js';
+import { FrameClock } from './hand-tracking.js';
 
 const D2R = Math.PI / 180, LONG = 320;
 const { clamp } = THREE.MathUtils;
@@ -29,7 +30,7 @@ export class RoomSpace {
     this.state = 'off';                      // off · init · ok · search · lost
     this.anchored = false;                   // o mundo está preso à sala: recentrar não pode girá-lo
     this.p = new THREE.Vector3(); this.v = new THREE.Vector3(); this.poseT = 0; this.fixT = 0;
-    this.yawFix = 0; this.lag = memo.get('hz.lag', 0); this.busy = false; this.shown = 0; this.seq = 0;
+    this.yawFix = 0; this.clock = new FrameClock(); this.lag = memo.get('hz.lag', 0); this.busy = false; this.shown = 0; this.seq = 0;
     this.info = { ms: 0, hz: 0, inliers: 0, tried: 0, firm: 0, lens: null };
     this.room = null; this.volume = null; this.stored = null; this.wait = [];
     this.group = new THREE.Group(); sys.scene.add(this.group);
@@ -96,9 +97,9 @@ export class RoomSpace {
   #frame(now, md) {
     const { sys } = this, { gyro } = sys;
     // Quando a luz deste quadro entrou na câmera. Sem essa informação, um atraso típico; o resto é aprendido.
-    const cap = md?.captureTime && now - md.captureTime > 0 && now - md.captureTime < 400 ? md.captureTime : this.#clock(now, md) - 45;
+    const cap = this.clock.at(now, md);
     this.shown = cap;
-    if (sys.state.mode === 'mr') gyro.sync = cap - this.lag * 1000;
+    if (sys.state.mode === 'mr' && !sys.box.on) gyro.sync = cap - this.lag * 1000;                 // no VR Box é a imagem que gira para acompanhar a cabeça
     if (this.busy) { if (now - this.sent > 4000) this.busy = false; else return; }
     if (now - this.sent < (sys.level ? 24 : 40)) return;
     const ts = cap - this.lag * 1000, q = gyro.at(ts, this._q); if (!q) return;
@@ -109,29 +110,22 @@ export class RoomSpace {
     if (a && b) { const d = b.clone().multiply(a.clone().invert()); if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w); const k = 2 / .04; this._v.set(d.x * k, d.y * k, d.z * k).applyQuaternion(this._yq); omega = this._v.toArray(); }
     this.omega = Math.hypot(...omega);
     const { w, h } = this.#dims(), msg = { type: 'frame', w, h, R, t: cap / 1000, omega, seq: ++this.seq, gap: this.gap, cloud: this.cloudOn && this.seq % 5 === 0 };
-    msg.mask = sys.hands.hands.filter(x => x.visible && x.area).map(x => [x.area[0] * w, x.area[1] * h, x.area[2] * w, x.area[3] * h]);
+    msg.mask = sys.hands.hands.filter(x => x.visible && x.area).map(x => x.area.map((v, i) => (.5 + (v - .5) / sys.camCrop) * (i % 2 ? h : w)));
     this.gap = false; this.busy = true; this.sent = now;
     const v = sys.video, W = this.want;
     if (W && !W.id && this.state === 'ok' && this.omega < W.still) { W.id = msg.anchors = this.seq; W.w = w; W.h = h; W.shot = this.#grab(v, W.size[w > h ? 0 : 1], W.size[w > h ? 1 : 0]); W.shot.catch(() => {}); }
     if (this.mainGray) { msg.gray = this.#gray(v, w, h); this.worker.postMessage(msg, [msg.gray.buffer]); return; }
     const to = this.worker;
     // Quadro direto da câmera, se o navegador der; senão, uma cópia reduzida.
-    if (!this.noFrame && typeof VideoFrame !== 'undefined') { try { msg.frame = new VideoFrame(v, { timestamp: Math.round(cap * 1000) }); to.postMessage(msg, [msg.frame]); return; } catch { this.noFrame = true; msg.frame = undefined; } }
+    if (!this.noFrame && sys.camCrop === 1 && typeof VideoFrame !== 'undefined') { try { msg.frame = new VideoFrame(v, { timestamp: Math.round(cap * 1000) }); to.postMessage(msg, [msg.frame]); return; } catch { this.noFrame = true; msg.frame = undefined; } }
     this.#grab(v, w, h).then(bitmap => { msg.bitmap = bitmap; to.postMessage(msg, [bitmap]); }).catch(() => { this.busy = false; });
   }
-  /**
-   * Sem a hora da captura, vale o relógio do próprio vídeo: ele não atrasa quando a página engasga. A menor diferença
-   * entre os dois relógios é a de um quadro que chegou sem espera; ela sobe bem devagar, para acompanhar a deriva.
-   */
-  #clock(now, md) {
-    const m = (md?.mediaTime || 0) * 1000, C = this.clock ??= { m: -1, o: 0 }; if (!m) return now;
-    const o = now - m; if (C.m < 0 || m < C.m || o - C.o > 1500) C.o = o; else C.o = Math.min(o, C.o + (m - C.m) * .002);
-    C.m = m; return m + C.o;
-  }
-  #grab(v, w, h) { return createImageBitmap(v, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }).catch(() => createImageBitmap(v)); }
+  /** Com a câmera ampla do VR Box, o rastreador recebe só o meio da imagem, o mesmo recorte que a câmera normal veria: a sala salva continua valendo. */
+  #cut(v) { const k = this.sys.camCrop; if (k === 1) return []; const w = v.videoWidth * k, h = v.videoHeight * k; return [Math.round((v.videoWidth - w) / 2), Math.round((v.videoHeight - h) / 2), Math.round(w), Math.round(h)]; }
+  #grab(v, w, h) { const cut = this.#cut(v); return createImageBitmap(v, ...cut, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }).catch(() => createImageBitmap(v, ...cut)); }
   #gray(v, w, h) {
     const c = this._cv ??= document.createElement('canvas'); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, o = new Uint8Array(w * h);
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, ...this.#cut(v), 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, o = new Uint8Array(w * h);
     for (let i = 0, j = 0; i < o.length; i++, j += 4) o[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8; return o;
   }
   /** Pede uma foto com a pose exata e os pontos firmes daquele instante, para a IA de profundidade. */
@@ -188,7 +182,7 @@ export class RoomSpace {
     const { gyro, camera, video } = this.sys;
     if (this.on) {
       if (this.poll && video.currentTime !== this._ct) { this._ct = video.currentTime; this.#frame(performance.now(), null); }
-      const now = performance.now(), mr = this.sys.state.mode === 'mr';
+      const now = performance.now(), mr = this.sys.state.mode === 'mr' && !this.sys.box.on;
       if (gyro.sync && (!mr || now - this.shown > 260)) gyro.sync = null;                 // a câmera engasgou: volta ao sensor direto
       if (this.poseT && this.state !== 'init') {
         const ahead = clamp((mr ? this.shown : now - 8) - this.poseT, 0, 110) / 1000, goal = this._v.copy(this.p).addScaledVector(this.v, now - this.fixT < 300 ? ahead : 0);

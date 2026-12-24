@@ -1,6 +1,7 @@
 /**
  * voice.js: comando de voz em português, com o reconhecimento de fala do próprio navegador.
  * No iPhone o áudio é tratado pelo Ditado da Apple, e o primeiro uso precisa de um toque com o dedo.
+ * No VR Box a permissão é pedida antes, no botão que entra (allow): lá dentro ninguém alcança o aviso do iPhone.
  */
 import { h, icon, iconButton } from './window-manager.js';
 import { art } from './app-icons.js';
@@ -13,9 +14,16 @@ const WORLDS = [['bed', /\bcama\b/, 'Cama no oceano'], ['space', /espaco|planeta
 const EXAMPLES = ['Abrir Questub', 'Tocar música para relaxar', 'Modo cinema', 'Ir para o espaço', 'Ir para a cama no oceano', 'Criar nota comprar pão', 'Pausar'];
 
 export class Voice {
+  static granted = false;
+  /** Precisa rodar dentro de um toque. Liga o microfone só para o iPhone pedir a permissão e desliga em seguida. */
+  static allow() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR || Voice.granted) return;
+    const r = new SR(); r.lang = 'pt-BR'; r.onstart = () => { Voice.granted = true; r.abort(); }; r.onerror = () => {}; try { r.start(); } catch { /* sem permissão */ }
+  }
   constructor(sys) { this.sys = sys; this.SR = window.SpeechRecognition || window.webkitSpeechRecognition; }
   open() {
     if (!this.SR) return this.#card('Sem comando de voz aqui', 'Este navegador não reconhece fala. No iPhone, use o Safari e ligue o Ditado em Ajustes, Geral, Teclado.', false);
+    if (this.sys.box.on && !Voice.granted) return this.#card('O microfone não foi liberado', 'Ligue “Usar comando de voz” na tela de entrada do VR Box.', false);
     if (this.rec) return this.stop(); this.#listen();
   }
   #chip(text, cls = '') {
@@ -27,7 +35,7 @@ export class Voice {
     const { sys } = this, rec = this.rec = new this.SR(); let last = '', done = false; rec.lang = 'pt-BR'; rec.interimResults = true; rec.maxAlternatives = 3; rec.continuous = false;
     const qt = sys.apps.questub; this.wasPlaying = qt.playing === true; if (this.wasPlaying) qt.yt?.pauseVideo?.();             // o som do vídeo confundiria o microfone
     const finish = alts => { if (done) return; done = true; this.#run(alts); };
-    rec.onstart = () => { sys.sound.play('open'); this.#chip('Estou ouvindo…', 'live'); this.sub.textContent = `Diga, por exemplo: “${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}”`; };
+    rec.onstart = () => { Voice.granted = true; sys.sound.play('open'); this.#chip('Estou ouvindo…', 'live'); this.sub.textContent = `Diga, por exemplo: “${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}”`; };
     rec.onresult = e => { const r = e.results[e.results.length - 1]; last = r[0].transcript; this.#chip(last, 'live'); this.sub.textContent = ''; if (r.isFinal) finish([...r].map(a => a.transcript)); };
     rec.onerror = e => {
       done = true; this.#resume(); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.#hide(); this.#card('Toque para falar', e.error === 'not-allowed' ? 'O iPhone pede um toque com o dedo e a permissão do microfone. O que você falar é transcrito pelo serviço de ditado do navegador.' : 'O ditado está desligado. No iPhone: Ajustes, Geral, Teclado, Ativar Ditado.', true); }
@@ -39,6 +47,7 @@ export class Voice {
   #resume() { if (this.wasPlaying) this.sys.apps.questub.yt?.playVideo?.(); this.wasPlaying = false; }
   stop() { this.rec?.stop(); }
   #card(title, text, talk) {
+    if (this.sys.box.on) { this.#chip(talk ? 'O microfone não foi liberado' : title, 'bad'); this.sub.textContent = talk ? 'Ligue “Usar comando de voz” na tela de entrada do VR Box.' : text; this.#hide(5200); return; }
     this.sheet?.close(); const close = () => { this.sheet?.close(); this.sheet = null; };
     this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': title }, h('header', {}, h('span', { class: 'app-ic g-red', html: art('voice') }), h('h2', { text: title }), iconButton('close', 'Fechar', close)), h('p', { text }),
       talk ? h('button', { class: 'btn primary big', text: 'Falar agora', on: { click: () => { close(); this.#listen(); } } }) : h('button', { class: 'btn primary big', text: 'Entendi', on: { click: close } })));

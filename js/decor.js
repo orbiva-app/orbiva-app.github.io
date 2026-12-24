@@ -125,9 +125,17 @@ export class Gallery extends DecorApp {
   extra(i) { return Object.entries(FRAMES).map(([k, c]) => h('button', { class: 'pet-dot' + (i.data.frame === k ? ' on' : ''), 'aria-label': 'Moldura ' + k, style: { background: '#' + c.toString(16).padStart(6, '0') }, on: { click: e => { this.wall.frame(i, k); for (const x of e.currentTarget.parentNode.querySelectorAll('.pet-dot')) x.classList.toggle('on', x === e.currentTarget); } } })); }
   /** O iPhone só abre as fotos com um toque de verdade na tela. */
   choose() {
+    if (this.sys.box.on) return this.#snap();
     this.sheet?.close(); const input = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'file-in', on: { change: () => { const f = [...input.files].slice(0, 12); this.sheet?.close(); this.sheet = null; this.#add(f); } } });
     this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': 'Adicionar fotos' }, h('header', {}, h('span', { class: 'app-ic g-violet', html: art('gallery') }), h('h2', { text: 'Adicionar fotos' }), iconButton('close', 'Fechar', () => { this.sheet?.close(); this.sheet = null; })),
       h('p', { text: 'Toque com o dedo no botão para escolher. As fotos ficam só neste aparelho.' }), h('label', { class: 'btn primary big file-btn' }, 'Escolher fotos', input)));
+  }
+  /** No VR Box ninguém alcança as fotos do iPhone. Em vez delas, a câmera fotografa o que a pessoa está vendo. */
+  async #snap() {
+    const { sys } = this, v = sys.video; if (!sys.state.camera || !v.videoWidth) return sys.toast('Sem câmera', 'Adicione as fotos antes de entrar no VR Box.', 'camera'); if (this.snapping) return; this.snapping = true;
+    for (const n of [3, 2, 1]) { sys.hint(`Olhe para o que vai virar quadro: ${n}`, 1300); sys.sound.play('tick'); await new Promise(r => setTimeout(r, 1000)); }
+    const k = sys.camCrop, w = v.videoWidth * k, hh = v.videoHeight * k, c = Object.assign(document.createElement('canvas'), { width: Math.round(w), height: Math.round(hh) }); c.getContext('2d').drawImage(v, (v.videoWidth - w) / 2, (v.videoHeight - hh) / 2, w, hh, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .9)); this.snapping = false; sys.sound.play('snap'); if (blob) this.#add([blob]);
   }
   async #add(files) {
     let n = 0, bad = 0; for (const f of files) {

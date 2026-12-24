@@ -34,8 +34,9 @@ export class Stage {
     _view.set(f, 0, -W / 2, 0, 0, -f, -H / 2, 0, 0, 0, DEPTH * f, DEPTH * f, 0, 0, -1, 0).multiply(camera.matrixWorldInverse);
     for (const o of scene.children) {
       const el = o.element; if (!el) continue;
-      if (!o.visible) { if (o.shownAs !== 'none') { el.style.display = 'none'; o.shownAs = 'none'; if (o.twin) o.twin.el.style.display = 'none'; } continue; }
-      if (o.shownAs !== '') { el.style.display = ''; o.shownAs = ''; if (o.twin) o.twin.el.style.display = ''; }
+      // live: o que está dentro não pode ser recarregado nem parar. Fica na página, só que invisível.
+      if (!o.visible) { if (o.shownAs !== 'none') { if (o.live) { el.style.visibility = 'hidden'; if (el.parentNode !== this.root) this.root.append(el); } else el.style.display = 'none'; o.shownAs = 'none'; if (o.twin) o.twin.el.style.display = 'none'; } continue; }
+      if (o.shownAs !== '') { el.style.display = ''; o.shownAs = ''; if (o.live) o.hiddenBehind = null; if (o.twin) o.twin.el.style.display = ''; }
       if (el.parentNode !== this.root) this.root.append(el);
       live.push(o);
     }

@@ -5,12 +5,14 @@
  *   sala          a imagem da câmera vira uma tela larga à frente; o que falta nas bordas é preenchido com um borrão dela
  *   janelas       o olho direito vê um gêmeo de cada painel (twin.js)
  *   avisos        tudo o que ficava preso à tela vai para um quadro que flutua e acompanha a cabeça com folga
- *   controle      mãos; sem elas, a mira no centro do olhar clica quando fica parada. O botão do óculos, que encosta na
- *                 tela, e controles Bluetooth também clicam
- *   sair          virar o celular em pé, ou segurar o dedo na tela
+ *   mãos          a câmera ultra-angular entra no lugar da normal: vê as mãos em quase toda a vista (main.js, lens)
+ *   controle      mãos; sem elas, a mira no centro do olhar clica quando fica parada. Controles Bluetooth também clicam.
+ *                 A tela do celular não responde a toque nenhum: tudo se faz aqui dentro
+ *   sair          botão do VR Box na barra; com o celular fora do óculos, deixá-lo em pé por alguns segundos
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, segmented, toggle, findScroller } from './window-manager.js';
+import { Lessons } from './hand-tracking.js';
 import { Stage, StageObject } from './stage.js';
 import { bend, unbend, IPD_M, K1, K2 } from './lens.js';
 import { art } from './app-icons.js';
@@ -26,12 +28,13 @@ const BOARD = { dist: 1.12, wide: 1.32 };             // quadro de avisos: dist�
 const HUD = ['#hud', '#arena-hud', '#scan-hud', '#sheets', '#tour', '#toasts', '#cine-tip', '#cine-sheet', '.voice-chip', '#dream'];
 const SETTLE_S = 7;                                   // tempo para encaixar o celular antes de começar
 const HANDS_REST_MS = 1600;
-export const BOX_DEFAULTS = { boxIpd: 63, boxZoom: 1, boxLens: 1, boxPlace: 'vr', boxGaze: true };
+const UPRIGHT_S = 6, WAIT_S = 30;                     // celular em pé até sair sozinho: depois de usar e antes de começar
+export const BOX_DEFAULTS = { boxIpd: 63, boxZoom: 1, boxLens: 1, boxPlace: 'vr', boxGaze: true, boxWide: true, wideFov: 104, boxVoice: false };
 
 /** A mira do olhar se passa por uma mão que só tem cursor. */
 const gazeHand = () => ({ side: 'gaze', gaze: true, visible: false, alpha: 0, cursor: { x: 0, y: 0 }, events: [], hold: 0, hot: false, snap: null, snapX: 0, snapY: 0, ping: 0, hitDist: 1.4, pointing: true, pinching: false, strength: 0, palmProgress: 0 });
 
-const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n = new THREE.Vector3(), _q = new THREE.Vector3(), _i = new THREE.Matrix4();
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n = new THREE.Vector3(), _q = new THREE.Vector3(), _i = new THREE.Matrix4(), _a = new THREE.Quaternion();
 
 export class VrBox {
   constructor(sys) {
@@ -68,10 +71,10 @@ export class VrBox {
   #warp() {
     this.warp = new THREE.ShaderMaterial({
       depthTest: false, depthWrite: false, toneMapped: false,
-      uniforms: { tS: { value: null }, tV: { value: null }, tM: { value: null }, uSize: { value: new THREE.Vector2(1, 1) }, uC: { value: new THREE.Vector2() }, uL: { value: new THREE.Vector4() }, uR: { value: new THREE.Vector4() }, uF: { value: 1 }, uK: { value: 0 }, uMR: { value: 0 }, uCam: { value: new THREE.Vector2(1, 1) }, uShift: { value: 0 }, uLit: { value: 1 }, uDark: { value: 0 } },
+      uniforms: { tS: { value: null }, tV: { value: null }, tM: { value: null }, uSize: { value: new THREE.Vector2(1, 1) }, uC: { value: new THREE.Vector2() }, uL: { value: new THREE.Vector4() }, uR: { value: new THREE.Vector4() }, uF: { value: 1 }, uK: { value: 0 }, uMR: { value: 0 }, uCam: { value: new THREE.Vector2(1, 1) }, uTurn: { value: new THREE.Matrix3() }, uShift: { value: 0 }, uLit: { value: 1 }, uDark: { value: 0 } },
       vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: /* glsl */`
-        uniform sampler2D tS, tV, tM; uniform vec2 uSize, uC, uCam; uniform vec4 uL, uR; uniform float uF, uK, uMR, uShift, uLit, uDark;
+        uniform sampler2D tS, tV, tM; uniform vec2 uSize, uC, uCam; uniform vec4 uL, uR; uniform mat3 uTurn; uniform float uF, uK, uMR, uShift, uLit, uDark;
         void main() {
           bool right = gl_FragCoord.x > uSize.x * .5; vec4 b = right ? uR : uL;
           vec2 p = (gl_FragCoord.xy - vec2(right ? uC.y : uC.x, uSize.y * .5)) / uF; float r = dot(p, p);
@@ -80,7 +83,8 @@ export class VrBox {
           vec2 s = clamp((q - b.xz) / (b.yw - b.xz), .001, .999); vec4 c = texture2D(tS, vec2(s.x * .5 + (right ? .5 : 0.), s.y));
           vec3 o = c.rgb;
           if (uMR > .5) {
-            vec2 e = q + vec2(right ? uShift : -uShift, 0.), uv = .5 + e / uCam, g = abs(uv - .5) - .5;
+            vec3 w = uTurn * vec3(q + vec2(right ? uShift : -uShift, 0.), -1.);                 // a imagem chega atrasada: gira de volta para onde a cabeça aponta agora
+            vec2 e = w.xy / max(-w.z, .05), uv = .5 + e / uCam, g = abs(uv - .5) - .5;
             vec3 blur = texture2D(tM, uv).rgb * .62 * exp(-1.9 * length(max(g, 0.) * uCam)), sharp = texture2D(tV, clamp(uv, 0., 1.)).rgb;
             o += mix(blur, sharp, smoothstep(0., -.035, max(g.x, g.y))) * uLit * (1. - c.a);
           }
@@ -97,20 +101,24 @@ export class VrBox {
     const step = (n, t, d) => h('li', {}, h('b', { text: n }), h('span', {}, t, h('small', { text: d })));
     const where = segmented([['vr', 'Mundo virtual'], ['mr', 'Minha sala']], S.boxPlace, v => { if (v === 'mr' && !sys.state.camera) { sys.toast('Sem câmera', 'A câmera não foi liberada. Use o mundo virtual.', 'camera'); where.setValue('vr'); return; } sys.set('boxPlace', v); });
     if (S.boxPlace === 'mr' && !sys.state.camera) where.setValue('vr');
-    const bars = ['safari', 'chrome'].includes(place());
+    const bars = ['safari', 'chrome'].includes(place()), qt = sys.apps.questub; qt.prepare(); import('./voice.js').then(m => { this.voice = m.Voice; }, () => {});
+    const talk = !!(window.SpeechRecognition || window.webkitSpeechRecognition), shut = () => { close(); if (!this.on) qt.rest(); };
     this.sheet = openSheet(h('div', { class: 'sheet-card box-card', role: 'dialog', 'aria-label': 'Modo VR Box' },
-      h('header', {}, h('span', { class: 'app-ic g-blue', html: art('vrbox') }), h('h2', { text: 'Modo VR Box' }), iconButton('close', 'Fechar', close)),
+      h('header', {}, h('span', { class: 'app-ic g-blue', html: art('vrbox') }), h('h2', { text: 'Modo VR Box' }), iconButton('close', 'Fechar', shut)),
       h('ol', { class: 'box-steps' }, step('1', 'Abra a tampa da frente do óculos', 'A câmera precisa ver as suas mãos'), step('2', 'Vire o iPhone de lado', 'Destrave a rotação na Central de Controle'), step('3', 'Encaixe com o risco no meio', `Você tem ${SETTLE_S} segundos depois de começar`)),
-      h('div', { class: 'box-row' }, h('span', { text: 'Ver' }), where),
-      h('div', { class: 'box-row' }, h('span', {}, 'Clicar com o olhar', h('small', { text: 'Quando não houver mãos à vista' })), toggle(S.boxGaze, 'Clicar com o olhar', v => sys.set('boxGaze', v))),
+      h('div', { class: 'box-rows' },
+        h('div', { class: 'box-row' }, h('span', { text: 'Ver' }), where),
+        h('div', { class: 'box-row' }, h('span', {}, 'Clicar com o olhar', h('small', { text: 'Quando não houver mãos à vista' })), toggle(S.boxGaze, 'Clicar com o olhar', v => sys.set('boxGaze', v))),
+        talk ? h('div', { class: 'box-row' }, h('span', {}, 'Usar comando de voz', h('small', { text: 'O iPhone pede a permissão agora: lá dentro não dá' })), toggle(S.boxVoice, 'Usar comando de voz', v => sys.set('boxVoice', v))) : null,
+        !qt.api.key ? h('div', { class: 'box-row' }, h('span', {}, 'YouTube sem chave', h('small', { text: 'Colar a chave aqui fora é bem mais rápido' })), h('button', { class: 'btn', text: 'Conectar', on: { click: () => { shut(); qt.setup(); } } })) : null),
       bars ? h('p', { class: 'box-note', text: 'Pelo ícone na Tela de Início a imagem ocupa a tela toda. Aqui no navegador, a barra corta um pedaço.' }) : null,
-      h('button', { class: 'btn primary big', text: 'Começar', on: { click: () => { close(); this.start(); } } })));
+      h('button', { class: 'btn primary big', text: 'Começar', on: { click: () => { qt.unlock(); if (S.boxVoice && talk) this.voice?.allow(); close(); this.start(); } } })));         // último toque: libera o som e a voz para o resto da sessão
   }
 
   start() {
     const { sys } = this; if (this.on) return; const { settings: S } = sys;
     if (sys.arena) sys.arena.exit(); sys.setTheater(null); sys.keyboard.close(); sys.nativeInput.close(false); sys.gate?.done(false); sys.gate = null; sys.handRenderer.portal(null); sys.worldCanvas.style.clipPath = '';
-    this.on = true; this.since = performance.now(); this.settled = false; this.last = -1; this.dark = 1; this.darkGoal = 0; this.was = { mode: sys.state.mode, smooth: sys.gyro.smoothing, dock: sys.dock.isOpen };
+    this.on = true; this.level = false; this.up = 0; Lessons.use(true); this.since = performance.now(); this.settled = false; this.last = -1; this.dark = 1; this.darkGoal = 0; this.was = { mode: sys.state.mode, smooth: sys.gyro.smoothing, dock: sys.dock.isOpen };
     document.documentElement.classList.add('box');
     // Olho direito e quadro de avisos. Ficam depois dos originais: quem procura por id acha sempre o original.
     const pane = id => { const e = h('div', { id, class: 'box-pane', 'aria-hidden': 'true' }); document.body.append(e); return e; };
@@ -123,13 +131,13 @@ export class VrBox {
     this.#guard(); this.video = new THREE.VideoTexture(sys.video); this.video.colorSpace = THREE.NoColorSpace; const c = this.tiny = Object.assign(document.createElement('canvas'), { width: 9, height: 6 }), mid = this.mid = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }); this.pen = c.getContext('2d', { alpha: false }); this.penMid = mid.getContext('2d', { alpha: false });
     this.blur = new THREE.CanvasTexture(c); this.blur.wrapS = this.blur.wrapT = THREE.MirroredRepeatWrapping; this.blur.minFilter = this.blur.magFilter = THREE.LinearFilter; this.blur.generateMipmaps = false;
     if (!this.warp) this.#warp(); this.warp.uniforms.tV.value = this.video; this.warp.uniforms.tM.value = this.blur;
-    sys.gyro.smoothing = .12; sys.gyro.ahead = 26; sys.refit(); sys.setMode(S.boxPlace === 'mr' && sys.state.camera ? 'mr' : 'vr', { instant: true, silent: true }); this.mr = sys.state.mode === 'mr';
+    sys.gyro.smoothing = .12; sys.gyro.ahead = 26; sys.refit(); sys.setMode(S.boxPlace === 'mr' && sys.state.camera ? 'mr' : 'vr', { instant: true, silent: true }); this.mr = sys.state.mode === 'mr'; if (S.boxWide) sys.lens(true);
     this.msg = h('div', { class: 'box-msg', role: 'status' }, h('b'), h('span')); this.board.append(this.msg); sys.dock.hide(); sys.sound.play('toVR');
   }
   #adopt(el) { const mark = document.createComment(''); el.replaceWith(mark); this.board.append(el); this.homes.push([el, mark]); }
 
   exit(quiet) {
-    if (!this.on) return; const { sys } = this; this.on = false; document.documentElement.classList.remove('box');
+    if (!this.on) return; const { sys } = this; this.on = false; document.documentElement.classList.remove('box'); Lessons.use(false); sys.lens(false);
     sys.stage.single(); this.boardStage.single(); for (const [el, mark] of this.homes) mark.replaceWith(el); this.homes = [];
     for (const p of Object.values(this.panes)) p.remove(); this.guard.remove(); this.wait = null; this.msg?.remove(); this.boardScene = this.boardStage = this.board = null;
     sys.wm.get('vrbox')?.close(); this.#grid(false); this.gaze.visible = false; this.gaze.alpha = 0; sys.interaction.drop('gaze');
@@ -138,18 +146,28 @@ export class VrBox {
     if (sys.arena) sys.arena.pause(); sys.setMode(sys.state.mode, { instant: true, silent: true }); if (!sys.arena) sys.dock.summon(); sys.sound.play('toMR'); if (!quiet) sys.toast('Modo VR Box desligado', '', 'vr');
   }
 
-  /** Camada que recebe os toques: dentro do óculos, encostar na tela em qualquer lugar é o botão de clicar. */
+  /** A tela do celular não responde ao dedo: um esbarrão ao encaixar não clica em nada. Só mostra, sem agir, como sair. */
   #guard() {
-    const { sys } = this; let t0 = 0, timer = 0;
-    this.wait = h('div', { class: 'box-turn', hidden: true }, h('span', { html: icon('rotate') }), h('b', { text: 'Vire o celular de lado' }), h('small', { text: 'Se a tela não girar, destrave a rotação na Central de Controle.' }), h('button', { class: 'btn primary big', text: 'Sair do VR Box', on: { click: () => this.exit() } }));
-    this.guard = h('div', { id: 'box-guard' }, h('i', { class: 'box-line' }), h('button', { class: 'box-x', html: icon('close'), 'aria-label': 'Sair do modo VR Box', on: { click: () => this.exit() } }), this.wait); document.body.append(this.guard);
-    const mine = e => !e.target.closest('button, .box-turn');
-    this.guard.addEventListener('pointerdown', e => { if (!mine(e)) return; e.preventDefault(); sys.sound.resume(); t0 = performance.now(); if (this.settled) this.press(true); clearTimeout(timer); timer = setTimeout(() => this.exit(), 1600); });
-    const up = e => { clearTimeout(timer); if (t0) { t0 = 0; this.press(false); } }; this.guard.addEventListener('pointerup', up); this.guard.addEventListener('pointercancel', up);
+    const { sys } = this; let last = -1e9; this.upT = h('b'); this.upS = h('small');
+    this.wait = h('div', { class: 'box-turn', hidden: true }, h('span', { html: icon('rotate') }), this.upT, this.upS);
+    this.guard = h('div', { id: 'box-guard' }, h('i', { class: 'box-line' }), this.wait); document.body.append(this.guard);
+    const deaf = e => {
+      e.preventDefault(); e.stopPropagation(); if (e.type !== 'pointerdown') return; sys.sound.resume(); const now = performance.now();
+      if (this.settled && !this.turned && now - last > 9000) { last = now; sys.hint('A tela não responde a toques aqui. Use as mãos ou o olhar. Para sair, deixe o celular em pé.', 4600); }
+    };
+    for (const t of ['pointerdown', 'pointerup', 'click', 'touchstart', 'touchend']) this.guard.addEventListener(t, deaf, { passive: false });
+  }
+  /** Celular em pé está fora do óculos: depois de uma contagem, o modo desliga sozinho. */
+  #upright(dt) {
+    if (!this.turned) { this.level = true; this.up = 0; return; }
+    this.up += dt; const left = Math.ceil((this.level ? UPRIGHT_S : WAIT_S) - this.up), count = this.level || left <= 8; if (left === this.upLast) return; this.upLast = left;
+    this.upT.textContent = this.level ? `Saindo do VR Box em ${Math.max(0, left)}` : 'Vire o celular de lado';
+    this.upS.textContent = this.level ? 'Para continuar, deixe o celular de lado.' : `Se a tela não girar, destrave a rotação na Central de Controle.${count ? ` Saindo em ${Math.max(0, left)}.` : ''}`;
+    if (count && left > 0) this.sys.sound.play('tick'); if (left <= 0) setTimeout(() => this.exit());
   }
 
   /* ---- mira do olhar ---- */
-  /** Botão do óculos, tecla ou controle: aperta e solta no centro do olhar. */
+  /** Tecla ou controle Bluetooth: aperta e solta no centro do olhar. */
   press(on) {
     const g = this.gaze, { sys } = this; if (!this.on || on === !!this.held) return; this.held = on; this.tapT = performance.now();
     const el = sys.interaction.ptr.gaze.hover;
@@ -212,12 +230,12 @@ export class VrBox {
     const open = !!document.querySelector('#sheets > *'), zy = open ? .62 : .76, zp = open ? .44 : .5, dy = wrapPi(gyro.yaw - this.bYaw), dp = clamp(gyro.pitch, -1.2, 1.2) - this.bPitch, k = 1 - Math.exp(-dt * 7), used = this.gaze.visible && this.board.contains(sys.interaction.ptr.gaze.hover);
     if (open && !this.sheetOpen) { this.bYaw = gyro.yaw; this.bPitch = clamp(gyro.pitch, -1, 1); } this.sheetOpen = open;
     if (Math.abs(dy) > zy) this.bYaw += (dy - Math.sign(dy) * zy) * k; if (Math.abs(dp) > zp) this.bPitch += (dp - Math.sign(dp) * zp) * k;
-    this.away = !open && !used && (Math.abs(dy) > .3 || Math.abs(dp) > .24) ? (this.away || 0) + dt : 0; if (this.away > 2.2) this.pull = true;
+    this.away = !open && !used && (Math.abs(dy) > .3 || Math.abs(dp) > .24) ? (this.away || 0) + dt : 0; if (this.away > (sys.hands.enabled || !sys.settings.hands ? 2.2 : .45)) this.pull = true;      // escaneando, as instruções vão com o olhar
     if (this.pull) { this.bYaw += dy * k * .6; this.bPitch += dp * k * .6; if (used || open || Math.hypot(dy, dp) < .03) this.pull = false; }
     const o = this.boardObj, c = Math.cos(this.bPitch), D = BOARD.dist; o.position.set(-Math.sin(this.bYaw) * c, Math.sin(this.bPitch), -Math.cos(this.bYaw) * c).multiplyScalar(D).add(camera.position);
     o.rotation.set(this.bPitch, this.bYaw, 0, 'YXZ'); o.scale.setScalar(2 * D * Math.tan(BOARD.wide / 2) / this._full.W); o.updateMatrixWorld();
     if ((this.n = (this.n || 0) + 1) % 20 === 0) for (const el of document.querySelectorAll('body > .voice-chip, body > #dream')) this.#adopt(el);
-    if (!this.settled) this.#settling(now); this.#pads(dt); this.#look(dt, now);
+    this.#upright(dt); if (!this.settled) this.#settling(now); this.#pads(dt); this.#look(dt, now);
   }
   #settling(now) {
     if (this.turned) { this.since = now; return; } const left = Math.ceil(SETTLE_S - (now - this.since) / 1000), { sys } = this;
@@ -247,7 +265,8 @@ export class VrBox {
     R.shadowMap.autoUpdate = shadows; R.setScissorTest(false); R.setViewport(0, 0, W, H); R.copyFramebufferToTexture(this.shot);
     u.uMR.value = this.mr ? 1 : 0; u.uDark.value = this.dark;
     if (this.mr) {
-      const v = sys.video, vw = v.videoWidth || 1280, vh = v.videoHeight || 720, t = 2 * Math.tan(sys.settings.cameraFov * Math.PI / 360) / Math.max(vw, vh); u.uCam.value.set(vw * t, vh * t); u.uShift.value = IPD_M / 2 / this.far; u.uLit.value = sys.settings.ptBright;
+      const v = sys.video, vw = v.videoWidth || 1280, vh = v.videoHeight || 720, t = 2 * Math.tan(sys.camFov * Math.PI / 360) / Math.max(vw, vh), shot = sys.hands.head.at(sys.hands.engine.cap, _a);
+      if (shot && shot.angleTo(sys.gyro.smooth) < .6) u.uTurn.value.setFromMatrix4(_i.makeRotationFromQuaternion(shot.invert().multiply(sys.gyro.smooth))); else u.uTurn.value.identity(); u.uCam.value.set(vw * t, vh * t); u.uShift.value = IPD_M / 2 / this.far; u.uLit.value = sys.settings.ptBright;
       if (this.n % 6 === 0 && v.readyState > 1) { this.penMid.drawImage(v, 0, 0, 64, 36); this.pen.drawImage(this.mid, 0, 0, 9, 6); this.blur.needsUpdate = true; }
     }
     R.render(this.flatScene, this.flatCam);
@@ -271,6 +290,7 @@ export class VrBox {
           row('Tamanho da imagem', 'Maior aproxima, menor mostra mais.', step('boxZoom', .05, .7, 1.5, v => `${Math.round(v * 100)}%`, 'tamanho da imagem')),
           row('Correção da lente', 'Mude até as linhas da grade ficarem retas.', step('boxLens', .1, 0, 2, v => `${Math.round(v * 100)}%`, 'correção da lente')),
           row('Clicar com o olhar', 'Mira parada num botão clica sozinha.', toggle(S.boxGaze, 'Clicar com o olhar', v => sys.set('boxGaze', v))),
+          sys.state.camera ? row('Câmera ampla', sys.noWide ? 'Este aparelho não tem, ou não liberou, a câmera 0,5×.' : 'Vê as mãos em quase toda a vista. No escuro, a normal enxerga melhor.', toggle(S.boxWide && !sys.noWide, 'Câmera ampla', v => { sys.set('boxWide', v); sys.lens(v); })) : null,
           h('div', { class: 'box-ends' }, h('button', { class: 'btn', text: 'Trazer para a frente', on: { click: () => sys.recenter() } }), h('button', { class: 'btn', text: 'Voltar ao padrão', on: { click: () => { for (const k of ['boxIpd', 'boxZoom', 'boxLens']) sys.set(k, BOX_DEFAULTS[k]); sys.refit(); sys.wm.get('vrbox').close(); this.tune(); } } }), h('button', { class: 'btn danger', text: 'Sair do VR Box', on: { click: () => this.exit() } })))),
     });
   }
