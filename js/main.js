@@ -1,0 +1,776 @@
+/**
+ * main.js: inicialização no iOS, estado global e loop principal.
+ *
+ * Camadas, do fundo para a frente:
+ *   vídeo da câmera → WebGL do mundo → escurecimento → CSS3D (janelas) → WebGL das mãos → HUD 2D
+ * Todas usam a mesma distância focal em pixels (view.f), então ficam alinhadas entre si.
+ */
+import * as THREE from 'three';
+import { Stage } from './stage.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { SoundFX } from './sound-fx.js';
+import { GyroscopeController, wrapPi } from './gyroscope.js';
+import { HandTracker, HandRenderer } from './hand-tracking.js';
+import { WindowManager, InteractionManager, SpatialPanel, PX, h, icon } from './window-manager.js';
+import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
+import { RoomSpace } from './space.js';
+import { createApps } from './apps.js';
+import { Tour, TOUR_VERSION } from './tour.js';
+import { Cinema } from './cinema.js';
+import { applySkin } from './skins.js';
+
+/** Apps que não encolhem o vídeo do Questub: ele mesmo, os que abrem por cima e os jogos, que o pausam. */
+const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
+
+const $ = id => document.getElementById(id);
+const DEG = Math.PI / 180;
+const { clamp } = THREE.MathUtils;
+const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
+
+/** Campo de visão da câmera principal do iPhone no lado maior do vídeo 16:9. */
+const CAMERA_FOV = 64;
+const DEFAULTS = {
+  mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
+  eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
+  world: 'home', handStyle: 'quest', sparks: true, ambience: .5, rain: .85, sway: .6, skin: 'meianoite',
+};
+/** Cores do anel do portal que leva a cada lugar. */
+const GATE = { mr: [[.35, .75, 1], [.8, .95, 1]], home: [[1, .55, .15], [1, .85, .45]], space: [[.55, .3, 1], [.35, .7, 1]], sea: [[.1, .85, .8], [.4, 1, .75]], city: [[1, .25, .7], [.3, .75, 1]], snow: [[.6, .9, 1], [.35, 1, .7]], bed: [[1, .62, .28], [.45, .7, .95]] };
+const PORTAL_S = .9;
+
+/* ================================================================== ambiente */
+
+const SKY_GLSL = /* glsl */`
+  uniform float uNight, uTime; uniform vec3 uSun;
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float hash3(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+  vec3 skyCol(vec3 d) {
+    float e = abs(d.y);
+    vec3 s = mix(vec3(1., .70, .46), vec3(.97, .48, .45), smoothstep(0., .13, e));
+    s = mix(s, vec3(.62, .32, .56), smoothstep(.09, .30, e));
+    s = mix(s, vec3(.20, .18, .46), smoothstep(.25, .60, e));
+    s = mix(s, vec3(.06, .07, .23), smoothstep(.55, 1., e));
+    vec3 n = mix(vec3(.17, .29, .49), vec3(.07, .12, .29), smoothstep(0., .24, e));
+    n = mix(n, vec3(.015, .022, .075), smoothstep(.2, .85, e));
+    float a = max(dot(vec3(d.x, e, d.z), uSun), 0.);
+    s += vec3(1., .56, .26) * (pow(a, 7.) * .24 + pow(a, 60.) * .4);
+    n += vec3(.45, .62, .95) * (pow(a, 24.) * .10 + pow(a, 300.) * .3);
+    return mix(s, n, uNight);
+  }`;
+
+function ridge(x, seed) {                          // ruído 1D periódico para o contorno das montanhas
+  let v = 0;
+  for (let o = 0, a = .5, f = 3; o < 6; o++, a *= .52, f *= 2) v += a * Math.abs(Math.sin(x * f + seed * (o + 1.7)) * Math.cos(x * (f + 1) + seed * 2.1 * o));
+  return v;
+}
+
+class HomeEnvironment {
+  constructor() {
+    this.group = new THREE.Group();
+    this.sun = new THREE.Vector3(.36, .215, -1).normalize();
+    this.u = { uNight: { value: 0 }, uTime: { value: 0 }, uSun: { value: this.sun } };
+    this.nightGoal = 0;
+    this.#sky(); this.#mountains(); this.#lake(); this.#platform(); this.#fireflies();
+  }
+  #mat(vertexShader, fragmentShader, extra = {}, uniforms = {}) {
+    return new THREE.ShaderMaterial({ uniforms: { ...this.u, ...uniforms }, vertexShader, fragmentShader, ...extra });
+  }
+  #add(geo, mat, order = 0) {
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = order; m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m);
+    return m;
+  }
+
+  #sky() {
+    this.#add(new THREE.SphereGeometry(190, 40, 24), this.#mat(
+      'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      SKY_GLSL + /* glsl */`
+      varying vec3 vD;
+      void main() {
+        vec3 d = normalize(vD); vec3 c = skyCol(d); float e = abs(d.y);
+        float a = max(dot(vec3(d.x, e, d.z), uSun), 0.);
+        c = mix(c, mix(vec3(1., .95, .80), vec3(.93, .96, 1.), uNight), smoothstep(mix(.9978, .99925, uNight), mix(.9982, .99945, uNight), a));
+        // Nuvens em faixas finas, alongadas na horizontal.
+        float az = atan(d.x, -d.z);
+        float cl = vnoise(vec2(az * 5. + uTime * .004, e * 42.)) * .6 + vnoise(vec2(az * 13., e * 95.)) * .4;
+        cl = smoothstep(.56, .84, cl) * smoothstep(.04, .12, e) * smoothstep(.46, .2, e);
+        c = mix(c, mix(vec3(1., .74, .62), vec3(.20, .30, .50), uNight), cl * mix(.5, .32, uNight));
+        // Estrelas em uma grade 3D; cintilam devagar.
+        vec3 g = d * 95.; vec3 id = floor(g); float r = hash3(id);
+        float st = smoothstep(.34, .0, length(fract(g) - .5)) * step(.9925, r);
+        st *= .55 + .45 * sin(uTime * (1. + r * 3.) + r * 90.);
+        c += st * smoothstep(.12, .5, e) * mix(.4, 1.15, uNight) * step(0., d.y);
+        c += (hash(gl_FragCoord.xy) - .5) / 160.;
+        gl_FragColor = vec4(c, 1.);
+      }`, { side: THREE.BackSide, depthWrite: false }), -10);
+  }
+
+  #mountains() {
+    const faceted = this.#mat(
+      'attribute vec3 aCol; varying vec3 vN, vW, vC; void main(){ vN = normal; vC = aCol; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      SKY_GLSL + /* glsl */`
+      varying vec3 vN, vW, vC;                      // vC: neblina, altura relativa, tom
+      void main() {
+        vec3 d = normalize(vW - vec3(0., 1.6, 0.));
+        float l = max(dot(normalize(vN), normalize(uSun + vec3(0., .35, 0.))), 0.);
+        vec3 day = mix(vec3(.20, .12, .30), vec3(1., .56, .42), l * .85) * mix(.75, 1.15, vC.z);
+        vec3 night = mix(vec3(.035, .055, .13), vec3(.24, .36, .60), l * .8) * mix(.75, 1.15, vC.z);
+        vec3 c = mix(day, night, uNight);
+        float fog = clamp(vC.x + (1. - vC.y) * .30, 0., 1.);
+        gl_FragColor = vec4(mix(c, skyCol(vec3(d.x, .03, d.z)), fog), 1.);
+      }`, { side: THREE.DoubleSide });
+
+    const parts = [];
+    const push = (geo, fog, hMin, hMax) => {
+      geo = geo.index ? geo.toNonIndexed() : geo;
+      geo.computeVertexNormals(); geo.deleteAttribute('uv');
+      const p = geo.attributes.position, col = new Float32Array(p.count * 3);
+      for (let i = 0; i < p.count; i++) {
+        const tone = Math.abs(Math.sin(Math.floor(i / 3) * 12.9898) * 43758.5453) % 1;
+        col.set([fog, clamp((p.getY(i) - hMin) / (hMax - hMin), 0, 1), tone], i * 3);
+      }
+      geo.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+      parts.push(geo);
+    };
+    for (const [R, H, fog, seed, N] of [[165, 27, .50, 1.3, 170], [118, 14, .27, 4.1, 150], [78, 5.5, .08, 7.7, 120]]) {
+      const rows = 4, pos = [], idx = [];
+      for (let j = 0; j <= rows; j++) for (let i = 0; i < N; i++) {
+        const a = i / N * Math.PI * 2, t = j / rows, peak = H * (.32 + ridge(a, seed) * 1.7);
+        const jit = Math.sin(i * 7.13 + j * 3.7 + seed) * .5;
+        const r = R - (1 - t) * H * .95 + (j && j < rows ? jit * H * .12 : 0);
+        const aj = a + (j && j < rows ? jit * .4 * Math.PI * 2 / N : 0);
+        pos.push(Math.sin(aj) * r, -.6 + peak * Math.pow(t, 1.25), Math.cos(aj) * r);
+        if (j < rows) { const n = (i + 1) % N, o = j * N; idx.push(o + i, o + n, o + i + N, o + n, o + n + N, o + i + N); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+      push(g, fog, -.6, H);
+    }
+    // Ilhotas com pinheiros estilizados.
+    const rnd = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+    for (const [a, R, S] of [[-.75, 19, 3.2], [.95, 24, 4.2], [2.1, 17, 2.8], [3.35, 26, 4.6], [-2.05, 21, 3.4], [.12, 40, 5.5]]) {
+      const cx = Math.sin(a) * R, cz = -Math.cos(a) * R;
+      const rock = new THREE.IcosahedronGeometry(S, 1); rock.scale(1, .22, 1); rock.translate(cx, -.7, cz); push(rock, .04, -1.2, .6);
+      for (let i = 0; i < 9; i++) {
+        const ta = rnd() * 6.28, tr = Math.sqrt(rnd()) * S * .66, hgt = 1.3 + rnd() * 1.9, y = -.55 + S * .13;
+        for (let k = 0; k < 3; k++) {
+          const cone = new THREE.ConeGeometry(hgt * (.30 - k * .07), hgt * .5, 6);
+          cone.rotateY(rnd() * 3); cone.translate(cx + Math.cos(ta) * tr, y + hgt * (.28 + k * .27), cz + Math.sin(ta) * tr);
+          push(cone, .03, -.6, 3.4);
+        }
+      }
+    }
+    const geo = mergeGeometries(parts);
+    this.#add(geo, faceted);
+    const mirror = this.#add(geo, faceted);          // o reflexo é a mesma malha invertida sob o lago
+    mirror.scale.y = -1; mirror.position.y = -1.2; mirror.updateMatrix();
+  }
+
+  #lake() {
+    const g = new THREE.CircleGeometry(170, 64); g.rotateX(-Math.PI / 2); g.translate(0, -.6, 0);
+    this.#add(g, this.#mat(
+      'varying vec3 vW; void main(){ vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      SKY_GLSL + /* glsl */`
+      varying vec3 vW;
+      void main() {
+        vec3 d = normalize(vW - vec3(0., 1.6, 0.)); float dist = length(vW.xz);
+        float f = pow(1. - abs(d.y), 5.);
+        vec3 deep = mix(vec3(.13, .11, .27), vec3(.02, .045, .11), uNight);
+        float rip = vnoise(vec2(vW.x * .5, vW.z * 2.4 + uTime * .35)) * .5 + vnoise(vec2(vW.x * 1.3 + uTime * .2, vW.z * 5.)) * .5;
+        vec2 sd = normalize(uSun.xz); float line = max(dot(normalize(vW.xz), sd), 0.);
+        float glit = pow(line, 160.) * smoothstep(.55, .8, rip) * smoothstep(3., 20., dist);
+        vec3 c = mix(deep, skyCol(vec3(d.x, .06, d.z)), .22 + f * .5) + (rip - .5) * .045;
+        c += mix(vec3(1., .72, .45), vec3(.6, .75, 1.), uNight) * glit * .85;
+        gl_FragColor = vec4(c, clamp(mix(.80, .26, f) + glit, 0., 1.));
+      }`, { transparent: true, depthWrite: false }), 1);
+  }
+
+  #platform() {
+    const R = 4.6;
+    const top = new THREE.CircleGeometry(R, 96); top.rotateX(-Math.PI / 2);
+    this.#add(top, this.#mat(
+      'varying vec3 vW; void main(){ vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      SKY_GLSL + /* glsl */`
+      varying vec3 vW;
+      float ln(float v, float w) { float a = abs(v); return smoothstep(w + fwidth(v) * 1.2, w, a); }
+      void main() {
+        vec3 d = normalize(vW - vec3(0., 1.6, 0.)); float r = length(vW.xz), a = atan(vW.x, vW.z);
+        float fr = .10 + .90 * pow(1. - abs(d.y), 3.);
+        vec3 refl = skyCol(normalize(vec3(d.x, -d.y + .02, d.z)));
+        vec3 c = mix(vec3(.10, .095, .16), vec3(.035, .05, .09), uNight);
+        c = mix(c, refl, fr * .62);
+        float seg = fract(a / 6.28318 * 24. + .5) - .5;
+        c *= 1. - .16 * ln(seg * r * .26, .004) * step(1.3, r);
+        c *= 1. - .16 * ln(r - 2.45, .006);
+        vec3 led = mix(vec3(1., .80, .62), vec3(.45, .80, 1.), uNight);
+        float pulse = .75 + .25 * sin(uTime * .8 - r * 1.5);
+        c += led * (ln(r - 1.3, .010) * .75 + ln(r - 4.28, .016) * 1.) * pulse;
+        c += led * (exp(-abs(r - 1.3) * 9.) * .10 + exp(-abs(r - 4.28) * 6.) * .18);
+        gl_FragColor = vec4(c, 1.);
+      }`), 2);
+    const glow = this.#mat('void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      'uniform float uNight; void main(){ gl_FragColor = vec4(mix(vec3(1., .88, .74), vec3(.62, .88, 1.), uNight), 1.); }');
+    const dark = this.#mat('varying vec3 vN; void main(){ vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      'varying vec3 vN; uniform float uNight; uniform vec3 uSun; void main(){ float l = .45 + .55 * max(dot(normalize(vN), uSun), 0.) + .18 * vN.y; gl_FragColor = vec4(mix(vec3(.30, .25, .36), vec3(.10, .14, .23), uNight) * l, 1.); }');
+
+    const lights = [], solids = [new THREE.CylinderGeometry(R, R * .9, .34, 96, 1, true).translate(0, -.17, 0)];
+    lights.push(new THREE.TorusGeometry(R, .018, 6, 120).rotateX(Math.PI / 2));
+    lights.push(new THREE.TorusGeometry(3.7, .026, 6, 120).rotateX(Math.PI / 2).translate(0, 5.4, 0));
+    solids.push(new THREE.TorusGeometry(3.7, .085, 8, 120).rotateX(Math.PI / 2).translate(0, 5.5, 0));
+    for (let i = 0; i < 6; i++) {
+      const a = (i + .5) / 6 * Math.PI * 2, x = Math.sin(a) * (R - .18), z = Math.cos(a) * (R - .18);
+      solids.push(new THREE.CylinderGeometry(.03, .045, .85, 10).translate(x, .42, z));
+      lights.push(new THREE.SphereGeometry(.055, 12, 8).translate(x, .9, z));
+    }
+    for (const a of [Math.PI * .72, Math.PI * 1.28]) {   // bancos curvos atrás do usuário
+      const arc = .62, bench = new THREE.TorusGeometry(3.3, .2, 10, 36, arc).rotateX(Math.PI / 2);
+      bench.rotateY(-Math.PI / 2 + arc / 2 + a).scale(1, .55, 1).translate(0, .34, 0); solids.push(bench);
+    }
+    this.#add(mergeGeometries(lights), glow, 3);
+    this.#add(mergeGeometries(solids), dark, 3);
+  }
+
+  #fireflies() {
+    const N = 150, pos = new Float32Array(N * 3), s = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const a = Math.random() * 6.283, r = 2.2 + Math.pow(Math.random(), .7) * 13;
+      pos.set([Math.sin(a) * r, .1 + Math.random() * 4.6, Math.cos(a) * r], i * 3); s[i] = Math.random();
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aS', new THREE.BufferAttribute(s, 1));
+    this.uPx = { value: 1 };
+    const pts = new THREE.Points(g, this.#mat(/* glsl */`
+      attribute float aS; uniform float uTime, uPx; varying float vA;
+      void main() {
+        vec3 p = position; float t = uTime * (.12 + aS * .2) + aS * 60.;
+        p += vec3(sin(t) * .7, sin(t * 1.3 + aS * 9.) * .35, cos(t * .9) * .7);
+        vec4 mv = modelViewMatrix * vec4(p, 1.);
+        vA = (.35 + .65 * pow(.5 + .5 * sin(uTime * (.6 + aS) + aS * 40.), 2.));
+        gl_PointSize = min(34., uPx * (9. + aS * 12.) / -mv.z); gl_Position = projectionMatrix * mv;
+      }`,
+      `uniform float uNight; varying float vA; void main(){ float d = length(gl_PointCoord - .5) * 2.; float g = pow(max(0., 1. - d), 2.2);
+        gl_FragColor = vec4(mix(vec3(1., .84, .58), vec3(.58, .88, 1.), uNight), g * vA); }`,
+      { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }, { uPx: this.uPx }));
+    pts.frustumCulled = false; pts.renderOrder = 4; this.group.add(pts);
+  }
+
+  dispose() { /* o lago fica sempre na memória: é para onde se volta */ }
+  setTheme(theme, instant) { this.nightGoal = theme === 'night' ? 1 : 0; if (instant) this.u.uNight.value = this.nightGoal; }
+  update(dt) {
+    this.u.uTime.value += dt;
+    this.u.uNight.value = damp(this.u.uNight.value, this.nightGoal, 2.2, dt);
+  }
+}
+
+/* ================================================================== Dock */
+
+class Dock {
+  constructor(sys) {
+    this.sys = sys;
+    this.clock = h('b', { text: '--:--' });
+    this.net = h('span'); this.batt = h('small'); this.battIcon = h('span', { html: icon('battery') });
+    this.icons = {};
+    const status = h('button', { class: 'dock-status', 'aria-label': 'Configurações rápidas', on: { click: () => sys.launch('settings') } },
+      this.clock, h('span', {}, this.net, this.battIcon, this.batt));
+    this.center = h('div', { class: 'dock-seg c' }); this.fill();
+    const { center } = this;
+    this.el = h('nav', { class: 'dock', 'aria-label': 'Menu universal' },
+      h('div', { class: 'dock-seg l' }, status),
+      center,
+      h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: icon('mic') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: icon('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
+    this.panel = new SpatialPanel(sys, this.el, { tilt: .16, lambda: 13 });
+    this.#battery(); this.tick();
+    setInterval(() => this.tick(), 5000);
+    addEventListener('online', () => this.tick()); addEventListener('offline', () => this.tick());
+  }
+  get isOpen() { return this.panel.shown; }
+  /** Monta os ícones do meio: os fixos e os apps usados por último. */
+  fill() {
+    const { sys } = this, extra = ['voice'].reduce((o, k) => (this.icons[k] ? { ...o, [k]: this.icons[k] } : o), {}); this.icons = extra;
+    this.center.replaceChildren(...sys.apps.dock().map((a, i) => {
+      const b = h('button', { class: `app-ic ${a.color}`, style: { '--i': i }, html: icon(a.icon), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
+      b.append(h('span', { class: 'tip', text: a.title })); return this.icons[a.id] = b;
+    }));
+  }
+  /** Os ícones crescem conforme a mira passa perto, como uma lente. */
+  lens(dt) {
+    this.panel.update(dt); if (!this.isOpen || (this.lensN = (this.lensN || 0) + 1) % 2) return;
+    const P = Object.values(this.sys.interaction.ptr).filter(p => p.hand?.visible); if (!P.length && !this.lensOn) return;
+    let near = false; for (const b of this.center.children) { let k = 0; if (P.length) { const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; for (const p of P) k = Math.max(k, 1 - Math.hypot(p.x - x, (p.y - y) * 1.2) / (r.width * 2.3)); } k = Math.max(0, k); if (k) near = true; const v = (1 + .16 * k * k).toFixed(2); if (b._k !== v) { b._k = v; b.style.scale = v; } } this.lensOn = near;
+  }
+
+  async #battery() {
+    // O Safari não expõe a bateria. Sem dado real, o sistema mostra só o ícone, sem número inventado.
+    this.battIcon.hidden = this.batt.hidden = true;
+    try {
+      const b = await navigator.getBattery?.();
+      if (!b) return;
+      const show = () => { this.level = Math.round(b.level * 100); this.batt.textContent = this.level + '%'; this.battIcon.hidden = this.batt.hidden = false; };
+      b.addEventListener('levelchange', show); show();
+    } catch { /* indisponível */ }
+  }
+  tick() {
+    this.clock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    this.net.innerHTML = icon(navigator.onLine ? 'wifi' : 'nowifi');
+  }
+  refresh() {
+    if (!this.icons.mode) return;
+    for (const [id, el] of Object.entries(this.icons)) el.classList.toggle('running', !!this.sys.wm.get(id) || (id === 'library' && this.sys.wm.list.some(w => !this.icons[w.id])));
+    const mr = this.sys.state.mode === 'mr', m = this.icons.mode;
+    m.innerHTML = icon(mr ? 'vr' : 'eye'); m.append(h('span', { class: 'tip', text: mr ? 'Sala virtual' : 'Passthrough' }));
+    m.setAttribute('aria-label', mr ? 'Ir para a sala virtual' : 'Ativar passthrough');
+  }
+  layout(instant) {
+    const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 1136, hh = portrait ? 220 : 104;
+    this.el.style.width = w + 'px';
+    const s = Math.min((W - this.sys.view.inset * 2) * .9 / w, H * .21 / 104, .95);
+    const down = H / 2 - hh * s / 2 - H * (portrait ? .035 : .05), angle = Math.atan(down / f);
+    // Fora do eixo da câmera o painel aparece maior: 1/cos compensa. Deitado, a Dock fica sempre à frente das janelas.
+    const dist = f * PX / s / Math.cos(angle);
+    this.panel.place({ yaw: this.yaw ?? 0, pitch: (this.pitch ?? 0) - angle, dist: portrait ? dist : Math.min(dist, this.sys.wm.R * .92) }, instant);
+  }
+  /** Abre na direção em que o usuário está olhando. */
+  summon() {
+    const { gyro, wm } = this.sys;
+    this.yaw = Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) < .35 ? wm.baseYaw : gyro.yaw;
+    this.pitch = Math.abs(gyro.pitch - wm.basePitch) < .22 ? wm.basePitch : gyro.pitch;
+    this.layout(!this.isOpen); this.panel.show(true);
+  }
+  hide() { this.panel.show(false); }
+}
+
+/* ================================================================== sistema */
+
+class HorizonSystem {
+  constructor() {
+    this.settings = { ...DEFAULTS, ...this.#load() };
+    this.state = { mode: 'vr', game: false, gameCapture: false, theater: null, camera: false };
+    this.view = { W: innerWidth, H: innerHeight, f: 600, portrait: innerHeight > innerWidth };
+    this.updaters = new Set();
+    this.worldApp = null; this.arena = null;
+    this.fps = 60;
+
+    this.video = $('passthrough'); this.worldCanvas = $('world');
+    this.scene = new THREE.Scene(); this.cssScene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(60, 1, .04, 420);
+    this.camera.position.set(0, this.settings.eyeHeight, 0);
+    this.scene.add(this.camera);
+
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, stencil: true, powerPreference: 'high-performance' });
+    this.renderer.setClearColor(0, 0);
+    this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
+    this.stage = new Stage($('spatial'));
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
+    this.scene.environmentIntensity = .55;
+    pmrem.dispose();
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    this.keyLight.position.set(2, 5, 1.5);
+    this.scene.add(this.keyLight);
+
+    this.env = this.home = new HomeEnvironment(); this.env.name = 'home';
+    this.env.setTheme(this.settings.theme, true);
+    this.scene.add(this.env.group);
+
+    this.sound = new SoundFX(); this.sound.volume = this.settings.volume;
+    this.gyro = new GyroscopeController(this.camera); this.gyro.smoothing = this.settings.smoothing;
+    this.hands = new HandTracker(this.video);
+    this.handRenderer = new HandRenderer($('hands')); this.handRenderer.setStyle(this.settings.handStyle); this.handRenderer.sparks = this.settings.sparks;
+    this.wm = new WindowManager(this);
+    this.space = new RoomSpace(this);
+    this.nativeInput = new NativeInput(this);
+    this.keyboard = new VirtualKeyboard(this);
+    this.apps = createApps(this);
+    this.dock = new Dock(this);
+    this.cinema = new Cinema(this);                                  // antes da interação: no cinema, é quem recebe os toques
+    this.interaction = new InteractionManager(this);
+    this.tour = new Tour(this); this.handState = { k: 0, ready: false, failed: false };
+    this.wm.onchange = () => this.dock.refresh();
+
+    this._ray = new THREE.Ray(); this._v = new THREE.Vector3();
+    this.level = 2; this.perf = { acc: 0, n: 0, bad: 0, good: 0, capped: 0 };
+    this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal();
+    this.applyQuality(); this.wm.relayout(); this.#listeners();
+    this.#ptBright(this.settings.ptBright); applySkin(this, this.settings.skin);
+  }
+  setSkin(id, at) { this.set('skin', id); applySkin(this, id, at); }
+
+  /* ---- preferências ---- */
+  #load() { try { return JSON.parse(localStorage.getItem('hz.settings')) || {}; } catch { return {}; } }
+  set(key, value) {
+    this.settings[key] = value;
+    try { localStorage.setItem('hz.settings', JSON.stringify(this.settings)); } catch { /* modo privado */ }
+    if (key === 'volume') this.sound.setVolume(value);
+    if (key === 'smoothing') this.gyro.smoothing = value;
+    if (key === 'ptBright') this.#ptBright(value);
+    if (key === 'theme') this.env.setTheme(value);
+    if (key === 'quality') this.applyQuality();
+    if (key === 'handStyle') this.handRenderer.setStyle(value);
+    if (key === 'sparks') this.handRenderer.sparks = value;
+    if (key === 'ambience') this.sound.setAmbience(value);
+    if (key === 'rain') this.sound.setRain(value);
+    if (key === 'detail') this.hands.engine.detailSize = value;
+    if (key === 'hands') { this.hands.setEnabled(value); if (value && this.hands.engine.mode === 'off') this.startHands(); }
+    if (key === 'engine') this.startHands();
+  }
+
+  /* ---- inicialização ---- */
+  boot() {
+    document.querySelectorAll('[data-boot-icon]').forEach(i => { i.innerHTML = icon(i.dataset.bootIcon); });
+    const btn = $('enter-btn');
+    btn.addEventListener('click', () => {
+      btn.disabled = true; btn.textContent = 'Preparando…';
+      // As três permissões partem do mesmo toque, sem await no meio: o iOS exige.
+      const gyro = GyroscopeController.requestPermission();
+      const camera = this.openCamera();
+      const audio = this.sound.unlock();
+      this.#enter(gyro, camera, audio);
+    });
+    window.__horizonReady = true;
+  }
+
+  async #enter(gyroP, cameraP, audioP) {
+    const mark = (id, ok, text) => { const li = $(id); li.className = ok ? 'ok' : 'fail'; li.querySelector('em').textContent = text; };
+    const [gyro, camera, audio] = await Promise.all([
+      gyroP.then(r => { mark('step-gyro', r === 'granted', { granted: 'Ativo', denied: 'Negado', unsupported: 'Sem sensor' }[r] || 'Negado'); if (r === 'granted') this.gyro.start(); return r; }),
+      cameraP.then(() => { mark('step-camera', true, 'Ativa'); return true; }, err => { mark('step-camera', false, 'Indisponível'); return err; }),
+      audioP.then(ok => { mark('step-audio', ok, ok ? 'Ativo' : 'Bloqueado'); return ok; }, () => { mark('step-audio', false, 'Bloqueado'); return false; }),
+    ]);
+    this.state.camera = camera === true;
+    await new Promise(r => setTimeout(r, 420));
+    const intro = this.tour.intro();
+
+    this.sound.setAmbience(this.settings.ambience); this.sound.setRain(this.settings.rain);
+    this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
+    if (this.settings.world !== 'home') this.setWorld(this.settings.world, { enter: false });
+    this.apps.restore();
+    $('hud').hidden = false; document.body.classList.remove('booting');
+    $('boot').classList.add('leaving'); setTimeout(() => $('boot').remove(), 900);
+    this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
+    try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
+
+    if (this.state.camera) this.startHands();
+    await intro;
+    if (this.settings.tour < TOUR_VERSION) await this.tour.run();
+    this.recenter(true); this.dock.summon(); this.sound.play('menuOpen');
+    setTimeout(() => this.apps.questub.warm(), 900);
+    if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
+    if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
+  }
+
+  #cameraError(e) {
+    if (!isSecureContext) return 'O iOS só libera a câmera em https://.';
+    if (e?.name === 'NotAllowedError') return 'Permita a câmera em Ajustes › Apps › Safari › Câmera e recarregue.';
+    if (e?.name === 'NotFoundError' || e?.message === 'frontal') return 'Nenhuma câmera traseira foi encontrada.';
+    if (e?.name === 'NotReadableError') return 'Outro app está usando a câmera. Feche-o e recarregue.';
+    return 'O passthrough e as mãos ficam desligados. O toque na tela continua funcionando.';
+  }
+
+  async openCamera() {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('sem getUserMedia');
+    const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { exact: 'environment' }, ...base } }); }
+    catch (err) {
+      if (err.name === 'NotAllowedError') throw err;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', ...base } });
+    }
+    const track = stream.getVideoTracks()[0];
+    if (track.getSettings?.().facingMode === 'user') { track.stop(); throw new Error('frontal'); }   // nunca usar a frontal
+    this.video.srcObject = stream;
+    track.addEventListener('ended', () => { if (!document.hidden) this.#reopenCamera(); });
+    await this.video.play();
+  }
+  async #reopenCamera() {
+    try { await this.openCamera(); this.state.camera = true; } catch { this.toast('A câmera parou', 'Recarregue a página para reativar.', 'warn'); }
+  }
+
+  async startHands() {
+    if (!this.settings.hands || !this.state.camera) return;
+    const st = this.handState = { k: 0, ready: false, failed: false };
+    const t = this.toast('Ativando mãos', 'Baixando o modelo de rastreamento…', 'hand', { ms: 0, progress: true });
+    this.hands.engine.detailSize = this.settings.detail;
+    try {
+      await this.hands.start({ preferred: this.settings.engine, onProgress: k => { st.k = k; t.progress(k); if (k >= 1) t.text('Preparando o detector…'); } });
+      t.close();
+      st.ready = this.hands.engine.mode !== 'off';
+      if (st.ready) this.toast('Mãos prontas', 'Coloque a mão atrás do iPhone, à vista da câmera.', 'hand');
+    } catch (err) {
+      console.error('[mãos]', err); t.close(); st.failed = true;
+      this.toast('Mãos indisponíveis', 'Não foi possível carregar o rastreamento. Use o toque na tela.', 'warn', { ms: 8000 });
+    }
+  }
+
+  /* ---- tela e campo de visão ---- */
+  #listeners() {
+    const onResize = () => { this.#viewport(); this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); };
+    const settle = () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); };
+    addEventListener('resize', settle);
+    new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - this.view.W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
+    addEventListener('orientationchange', () => { setTimeout(onResize, 120); setTimeout(onResize, 420); });   // o iOS informa o tamanho antigo por um instante
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden) return;
+      this.last = performance.now();
+      this.sound.resume();
+      const track = this.video.srcObject?.getVideoTracks()[0];
+      if (track?.readyState === 'ended') this.#reopenCamera(); else this.video.play().catch(() => {});
+      try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
+    });
+    // O iOS suspende o áudio após ligações e bloqueio de tela; qualquer toque o retoma.
+    addEventListener('pointerdown', e => { this.sound.resume(); this.lastTouch = { x: e.clientX, y: e.clientY, t: performance.now() }; }, true);
+    $('home-btn').addEventListener('click', () => (this.arena ? this.arena.pause() : this.toggleMenu()));
+    addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT') return;
+      const look = { ArrowLeft: [.12, 0], ArrowRight: [-.12, 0], ArrowUp: [0, .08], ArrowDown: [0, -.08] }[e.key];
+      if (look) this.look(...look);
+      else if (e.key === 'Escape') this.arena ? this.arena.pause() : this.toggleMenu();
+    });
+  }
+  #viewport() {
+    const v = this.view;
+    // Mede a própria camada: no iOS, innerHeight nem sempre bate com ela quando as barras do navegador
+    // aparecem ou somem, e a mira desenhada ficaria longe do ponto clicado.
+    const box = $('dim').getBoundingClientRect();
+    v.W = Math.round(box.width) || innerWidth; v.H = Math.round(box.height) || innerHeight; const was = v.portrait; v.portrait = v.H > v.W;
+    if (was && !v.portrait && this.settings?.autoHide && this.wm?.list.length) this.dock?.hide();      // deitou o iPhone com um app aberto: a Dock ficaria por cima dele
+    document.documentElement.classList.toggle('portrait', v.portrait);
+    v.inset = $('safe').offsetWidth; v.top = $('safe').offsetHeight;     // recortes da tela do iPhone
+    v.tight = v.portrait && v.H < 740;                                   // retrato com as barras do Safari: sem espaço para janela e Dock juntas
+    this.stage.setSize(v.W, v.H);
+    this.#sizeCanvases();
+  }
+  #sizeCanvases() {
+    const { W, H } = this.view, dpr = Math.min(devicePixelRatio || 1, [1, 1.5, 2][this.level], this.state.dprCap || 9);
+    this.renderer.setPixelRatio(dpr); this.renderer.setSize(W, H, false);
+    this.handRenderer.resize(W, H, Math.min(devicePixelRatio || 1, this.level ? 2 : 1.25), this.camera.fov);
+    this.env.uPx.value = this.home.uPx.value = H * dpr / 720;
+    this.#applyFocal();
+  }
+  /** Em MR, a lente virtual imita a real para as janelas ficarem presas à sala. Em VR, abre mais. */
+  #focalGoal() {
+    const { W, H, portrait } = this.view;
+    if (this.state.mode === 'mr') {
+      const vw = this.video.videoWidth || (portrait ? 720 : 1280), vh = this.video.videoHeight || (portrait ? 1280 : 720);
+      return Math.max(W / vw, H / vh) * Math.max(vw, vh) / 2 / Math.tan(this.settings.cameraFov * DEG / 2);
+    }
+    return H / 2 / Math.tan((portrait ? 78 : 52) * DEG / 2);
+  }
+  /** Sem brilho para mudar, sem filtro: um filtro de tela cheia sobre a câmera custa caro a cada quadro. */
+  #ptBright(v) { this.video.style.setProperty('--pt-bright', v); this.video.style.filter = Math.abs(v - 1) < .01 ? 'none' : ''; }
+  #applyFocal() {
+    const { W, H, f } = this.view, fov = 2 * Math.atan(H / 2 / f) / DEG;
+    this.camera.aspect = W / H; this.camera.fov = fov; this.camera.updateProjectionMatrix();
+    this.handRenderer.setFov(W / H, fov);
+    Object.assign(this.hands.view, { W, H, f });
+  }
+
+  /* ---- desempenho ---- */
+  /** Limite de nitidez pedido por um jogo rápido: menos pontos na tela, mais quadros por segundo. */
+  capPixels(v) { this.state.dprCap = v; this.#sizeCanvases(); }
+  applyQuality() {
+    const q = this.settings.quality;
+    this.level = q === 'auto' ? 2 : +q;
+    document.documentElement.classList.toggle('lite', this.level === 0);
+    this.#sizeCanvases();
+  }
+  #govern(ms) {
+    const p = this.perf;
+    p.acc += ms; p.n++;
+    if (p.acc < 1500) return;
+    this.fps = 1000 * p.n / p.acc; p.acc = p.n = 0;
+    if (this.settings.quality !== 'auto' || p.locked) return;
+    // No Modo Pouca Energia o iOS trava a tela em 30 fps: reduzir o visual não ajuda, então ele volta ao normal.
+    if (this.level === 0 && p.from > 27 && p.from < 31.5 && this.fps < 31.5) { if (++p.capped >= 2) { this.level = 1; p.locked = true; this.#levelChanged(); return; } } else p.capped = 0;
+    if (this.fps < 44) { p.good = 0; if (++p.bad >= 2 && this.level > 0) { p.from ??= this.fps; this.level--; p.bad = 0; p.cap = (p.cap ?? 0) + 1; this.#levelChanged(); } }
+    else { p.bad = 0; if (this.fps > 57 && this.level < 2 && (p.cap ?? 0) < 3 && ++p.good >= 8) { this.level++; p.good = 0; this.#levelChanged(); } }
+  }
+  #levelChanged() { document.documentElement.classList.toggle('lite', this.level === 0); this.#sizeCanvases(); }
+
+  /* ---- modos ---- */
+  toggleMode() { this.setMode(this.state.mode === 'mr' ? 'vr' : 'mr'); }
+  setMode(mode, { instant = false, silent = false } = {}) {
+    if (mode === 'mr' && !this.state.camera) { this.toast('Passthrough indisponível', 'A câmera traseira não foi liberada.', 'camera'); return false; }
+    const changed = mode !== this.state.mode;
+    this.state.mode = mode;
+    if (!silent && changed) this.set('mode', mode);
+    const c = this.worldCanvas;
+    if (instant || !changed) { this.gate = null; this.handRenderer.portal(null); this.env.group.visible = mode === 'vr'; c.style.clipPath = ''; this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); }
+    else {
+      const vr = mode === 'vr';
+      this.sound.play(vr ? 'toVR' : 'toMR'); this.sound.play('whoosh');
+      if (vr) this.env.group.visible = true;
+      this.#portal(vr, this.env.name).then(ok => { if (!ok) return; if (!vr) { this.env.group.visible = false; this.renderer.render(this.scene, this.camera); } c.style.clipPath = ''; });
+    }
+    this.dock.refresh();
+    this.apps.onMode?.(mode);
+    return true;
+  }
+
+  /** De onde o portal sai: a mão da pessoa, o último toque ou o centro. */
+  #hand() {
+    const { W, H } = this.view, U = Math.max(W, H), on = this.hands.hands.filter(x => x.visible).map(x => [x.shown[27] * U, x.shown[28] * U]);
+    if (on.length) return { x: clamp(on.reduce((s, p) => s + p[0], 0) / on.length, 0, W), y: clamp(on.reduce((s, p) => s + p[1], 0) / on.length, 0, H) };
+    const t = this.lastTouch; return t && performance.now() - t.t < 1500 ? { x: t.x, y: t.y } : { x: W / 2, y: H / 2 };
+  }
+  /** Abre (ou fecha) o mundo por um círculo com borda de fogo. Resolve false se outra troca começou no meio. */
+  #portal(open, to) {
+    this.gate?.done(false); const { W, H } = this.view, at = this.#hand(), R = Math.hypot(Math.max(at.x, W - at.x), Math.max(at.y, H - at.y)) + 30;
+    return new Promise(done => { this.gate = { ...at, R, open, t: 0, done, colors: GATE[open ? to : 'mr'] }; this.#gate(0); });
+  }
+  #gate(dt) {
+    const g = this.gate; if (!g) return; g.t = Math.min(1, g.t + dt / PORTAL_S);
+    const e = g.t < .5 ? 4 * g.t ** 3 : 1 - (2 - 2 * g.t) ** 3 / 2, r = g.R * (g.open ? e : 1 - e); this.worldCanvas.style.clipPath = `circle(${r.toFixed(1)}px at ${g.x.toFixed(1)}px ${g.y.toFixed(1)}px)`;
+    this.handRenderer.portal({ x: g.x, y: g.y, r, k: Math.min(1, g.t * 8, (1 - g.t) * 6), colors: g.colors }, this.view);
+    if (g.t >= 1) { this.gate = null; this.handRenderer.portal(null); g.done(true); }
+  }
+  /** Troca o mundo virtual. enter: já leva a pessoa para dentro dele. */
+  async setWorld(id, { enter = true } = {}) {
+    this.set('world', id); let next = this.home;
+    if (id !== 'home') {
+      try { const { makeWorld } = await import(id === 'bed' ? './world-bed.js' : './worlds.js'); if (this.settings.world !== id) return; next = this.env.name === id ? this.env : makeWorld(id, this); }
+      catch (e) { console.error('[mundo]', e); this.toast('Mundo indisponível', 'Verifique a internet e tente de novo.', 'warn'); return; }
+    }
+    const vr = this.state.mode === 'vr';
+    if (next !== this.env) {
+      next.name = id; next.setTheme(this.settings.theme, true); next.uPx.value = this.home.uPx.value;
+      next.group.visible = false; this.scene.add(next.group);
+      if (enter) this.toast('Abrindo o portal', 'Preparando o mundo…', 'world');
+      await this.renderer.compileAsync(next.group, this.camera, this.scene).catch(() => {});   // antes de abrir o portal, para não travar no meio
+      if (this.settings.world !== id) { next.group.removeFromParent(); if (next !== this.home) next.dispose(); return; }
+      if (vr && enter) { this.sound.play('toMR'); if (!await this.#portal(false, 'mr')) { next.dispose(); return; } }
+      const old = this.env; this.env = next; old.group.visible = false; if (old !== this.home) old.dispose();
+      if (enter) next.begin?.(); if (vr) { next.group.visible = true; if (enter) { this.sound.play('whoosh'); if (await this.#portal(true, id)) this.worldCanvas.style.clipPath = ''; } }
+    }
+    if (!vr && enter) this.setMode('vr');
+  }
+
+  setTheater(win) {
+    const prev = this.state.theater;
+    if (prev === win) return;
+    if (prev) this.cinema.exit();
+    if (prev && !prev.closed) this.wm.setTheater(prev, false);
+    else if (prev) for (const w of this.wm.visible) w.panel.show(true);
+    this.state.theater = win;
+    if (win) { this.dock.hide(); this.keyboard.close(); this.wm.setTheater(win, true); this.cinema.enter(win); }
+  }
+
+  /* ---- menu, recentrar, avisos ---- */
+  toggleMenu() {
+    if (this.tour.active) return;
+    if (this.dock.isOpen) { this.dock.hide(); this.sound.play('menuClose'); }
+    else { this.dock.summon(); this.sound.play('menuOpen'); }
+  }
+  /** el: o ícone tocado, de onde a janela vai nascer. */
+  launch(id, el = this.dock?.icons[id]) {
+    this.keyboard.close(); this.origin = this.#originOf(id, el);
+    if (!STAYS.has(id)) this.apps.questub.tuck();                    // o vídeo que está tocando vira miniatura no canto
+    this.apps.launch(id);
+    setTimeout(() => { this.origin = null; }, 900);
+  }
+  #originOf(id, el) {
+    const r = el?.isConnected && el.getBoundingClientRect(), a = this.apps.info[id]; if (!r?.width || !a) return null;
+    el.classList.remove('launching'); void el.offsetWidth; el.classList.add('launching'); setTimeout(() => el.classList.remove('launching'), 700);
+    const px = Math.max(r.width, r.height); return { ...this.anglesAt(r.left + r.width / 2, r.top + r.height / 2), dist: this.dock.panel.now.dist * .98, px, color: a.color, icon: a.icon };
+  }
+  takeOrigin() { const o = this.origin; this.origin = null; return o; }
+  /** Chamado pelo gerenciador sempre que uma janela aparece: a Dock sai da frente. */
+  windowOpened() {
+    // A janela nasce onde a pessoa está olhando, não onde o iPhone estava ao entrar.
+    const { gyro, wm } = this;
+    if (!this.state.theater && (Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3)) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));
+    if (this.view.tight || (this.settings.autoHide && !this.view.portrait)) setTimeout(() => this.dock.hide(), 260);
+  }
+  recenter(silent = false) {
+    const pitch = this.gyro.active ? clamp(this.gyro.pitch, -1, 1) : 0, fixed = this.space.anchored;
+    // Preso à sala, o mundo não gira: são as janelas que vêm para a frente.
+    this.front = fixed ? this.gyro.yaw : 0;
+    if (!fixed) this.gyro.recenter();
+    if (!this.gyro.active) this.gyro.free.pitch = 0;
+    this.wm.recenter(this.front, pitch);
+    if (this.dock.isOpen) { this.dock.yaw = this.front; this.dock.pitch = pitch; this.dock.layout(); }
+    if (this.keyboard.isOpen) this.keyboard.layout();
+    this.apps.onRecenter?.(pitch);
+    if (!silent) this.sound.play('recenter');
+  }
+  /** Arraste na tela. Com o mundo preso à sala, gira só as janelas. */
+  look(dYaw, dPitch) { if (this.gyro.active && this.space.anchored) this.turnPanels(dYaw); else this.gyro.addLook(dYaw, dPitch); }
+  turnPanels(d) { this.wm.turn(d); for (const p of [this.dock?.panel, this.keyboard?.panel]) if (p) { p.goal.yaw += d; p.now.yaw += d; } if (this.dock) this.dock.yaw = (this.dock.yaw ?? 0) + d; }
+  hint(text, ms = 4000) {
+    const el = $('hint'); el.textContent = text; el.classList.add('show');
+    el.classList.toggle('low', this.wm.visible.some(w => w.opts.anchor === 'top'));     // não cobre as paletas do topo
+    clearTimeout(this._hintT); this._hintT = setTimeout(() => el.classList.remove('show'), ms);
+  }
+  toast(title, body = '', ic = 'check', { ms = 4600, progress = false } = {}) {
+    const p = h('span', { text: body }), bar = progress ? h('progress', { max: 1, value: 0 }) : null;
+    const el = h('div', { class: 'toast' + (ic === 'warn' ? ' warn' : ''), html: icon(ic) }); el.append(h('b', { text: title }), p, bar || '');
+    const box = $('toasts');
+    while (box.children.length > 2) box.firstChild.remove();
+    box.append(el);
+    if (!progress) this.sound.play(ic === 'warn' ? 'error' : 'notify');
+    const close = () => { el.classList.add('bye'); setTimeout(() => el.remove(), 320); };
+    if (ms) setTimeout(close, ms);
+    return { close, text: t => { p.textContent = t; }, progress: k => { if (bar) bar.value = k; } };
+  }
+
+  /* ---- geometria da tela ---- */
+  rayFrom(x, y, out = this._ray) {
+    const { W, H, f } = this.view;
+    out.origin.copy(this.camera.position);
+    out.direction.set((x - W / 2) / f, -(y - H / 2) / f, -1).normalize().applyQuaternion(this.camera.quaternion);
+    return out;
+  }
+  anglesAt(x, y) {
+    const d = this.rayFrom(x, y).direction;
+    return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.asin(clamp(d.y, -1, 1)) };
+  }
+  /** Converte um deslocamento na tela para os eixos das janelas quando o iPhone está inclinado. */
+  unroll(dx, dy) { const c = Math.cos(this.gyro.roll), s = Math.sin(this.gyro.roll); return [dx * c + dy * s, -dx * s + dy * c]; }
+  project(v) {
+    const p = this._v.copy(v).sub(this.camera.position).applyQuaternion(this.camera.quaternion.clone().invert()), { W, H, f } = this.view;
+    return { x: W / 2 + p.x / -p.z * f, y: H / 2 - p.y / -p.z * f, front: p.z < 0, cx: p.x, cy: p.y, depth: -p.z };
+  }
+
+  /* ---- loop principal ---- */
+  #loop(t) {
+    requestAnimationFrame(n => this.#loop(n));
+    const ms = t - this.last;
+    if (ms <= 0) return;
+    this.last = t;
+    const dt = Math.min(.05, ms / 1000), now = performance.now();
+    if (ms < 400) this.#govern(ms);
+
+    const goal = this.#focalGoal();
+    if (Math.abs(goal - this.view.f) > .4) { this.view.f = damp(this.view.f, goal, 7, dt); this.#applyFocal(); this.wm.relayout(); if (this.dock.isOpen) this.dock.layout(); }
+
+    this.gyro.update(dt);
+    this.space.update(dt);
+    this.camera.updateMatrixWorld();
+    this.hands.update(dt, now);
+    this.interaction.update(dt);
+    for (const fn of this.updaters) fn(dt, now);
+    this.cinema.update(dt); this.#gate(dt);
+    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true);
+    if (this.env.group.visible) this.env.update(dt);
+    this.sound.update();
+
+    if (!this.state.game) {
+      this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt);
+      this.stage.render(this.cssScene, this.camera, this.view.f);
+    }
+    this.renderer.render(this.scene, this.camera);
+    const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(see ? this.hands.hands : [], this.view, !this.state.gameCapture);
+  }
+}
+
+try {
+  const system = new HorizonSystem();
+  window.horizon = system;             // acesso pelo console para depuração
+  system.boot();
+} catch (err) {
+  console.error(err);
+  window.__bootWarn?.('Este navegador não abriu o sistema', 'É preciso WebGL 2 e Safari 16.4 ou mais novo. Atualize o iOS e tente de novo.');
+}

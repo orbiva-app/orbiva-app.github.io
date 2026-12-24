@@ -1,0 +1,888 @@
+/**
+ * hand-tracking.js
+ *   OneEuroBank    filtro anti-tremor
+ *   HandEngine     MediaPipe HandLandmarker (worker, com reserva na thread principal)
+ *   HandState      uma mão: pinça com histerese, gestos, cursor estável
+ *   HandTracker    associa detecções às mãos e emite gestos entre as duas
+ *   HandRenderer   mãos translúcidas, raio e cursor em WebGL
+ *
+ * A câmera traseira vê a cena em primeira pessoa, então X nunca é espelhado.
+ */
+import * as THREE from 'three';
+
+const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+/** Distância entre as polpas do polegar e do indicador, em palmas. */
+export const PINCH = { on: .33, off: .48, soft: .42 };      // soft: fecha aqui só se o movimento de pinça for claro
+/** closed: quanto a pinça desta pessoa mede quando os dedos se tocam. O tutorial mede e grava. */
+export function tunePinch(closed) {
+  if (!(closed > 0 && closed < .6)) return;
+  PINCH.on = Math.min(.42, Math.max(.24, closed + .13)); PINCH.soft = PINCH.on + .09; PINCH.off = PINCH.on + .15;
+}
+try { tunePinch(parseFloat(localStorage.getItem('hz.pinch'))); } catch { /* sem armazenamento */ }
+const HOLD_MENU_S = 1.2;
+const PALM_MENU_S = .8;
+const LOST_GRACE_MS = 260;
+/** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s) e velocidade de mão parada. */
+export const FLOW = { vel: 18, far: .16, gain: .8, spring: .044, still: .1 };
+const REAL_PALM_M = .095;          // punho até a base do dedo médio
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const TAU = Math.PI * 2;
+
+/* ------------------------------------------------------------------ filtro */
+
+/** One-Euro (Casiez et al.) aplicado a N canais de uma vez. */
+export class OneEuroBank {
+  constructor(size, minCutoff, beta, dCutoff = 1) {
+    Object.assign(this, { size, minCutoff, beta, dCutoff });
+    this.x = new Float32Array(size);
+    this.dx = new Float32Array(size);
+    this.t = -1;
+  }
+  reset() { this.t = -1; }
+  /** t em segundos. Escreve em out e o devolve. */
+  filter(input, t, out = this.x) {
+    if (this.t < 0) {
+      for (let i = 0; i < this.size; i++) { this.x[i] = input[i]; this.dx[i] = 0; out[i] = input[i]; }
+      this.t = t;
+      return out;
+    }
+    const dt = clamp(t - this.t, .001, .2);
+    this.t = t;
+    const alpha = fc => { const r = TAU * fc * dt; return r / (r + 1); };
+    const ad = alpha(this.dCutoff);
+    for (let i = 0; i < this.size; i++) {
+      const speed = (input[i] - this.x[i]) / dt;
+      this.dx[i] += ad * (speed - this.dx[i]);
+      this.x[i] += alpha(this.minCutoff + this.beta * Math.abs(this.dx[i])) * (input[i] - this.x[i]);
+      out[i] = this.x[i];
+    }
+    return out;
+  }
+}
+
+/* ------------------------------------------------------------------ motor */
+
+async function fetchModel(onProgress) {
+  const store = await (self.caches?.open('horizon-model-v1').catch(() => null));
+  const hit = await store?.match(MODEL);
+  if (hit) { onProgress(1); return hit.arrayBuffer(); }
+  const res = await fetch(MODEL);
+  if (!res.ok) throw new Error('Modelo de mãos: HTTP ' + res.status);
+  store?.put(MODEL, res.clone()).catch(() => {});
+  const total = +res.headers.get('content-length') || 7.8e6;
+  const reader = res.body.getReader(), parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    onProgress(Math.min(1, got / total));
+  }
+  return new Blob(parts).arrayBuffer();
+}
+
+class HandEngine {
+  constructor(video, onResult) {
+    this.video = video; this.onResult = onResult;
+    this.mode = 'off';               // off | worker | main
+    this.delegate = '';
+    this.detailSize = 640;           // lado maior do quadro enviado ao detector
+    this.busy = false; this.flying = 0; this.lastFrame = -1; this.lastSent = 0; this.errors = 0; this.maxHands = 2;
+    this.stats = { hz: 0, ms: 0 };
+    this._gen = 0;
+    document.addEventListener('visibilitychange', () => { this.lastSent = performance.now(); });   // tempo em segundo plano não conta como travamento
+  }
+
+  async start({ preferred = 'auto', onProgress = () => {} } = {}) {
+    this.stop();
+    const gen = this._gen;
+    const model = this._model ??= await fetchModel(onProgress);
+    if (gen !== this._gen) return;
+    const options = {
+      runningMode: 'VIDEO', numHands: this.maxHands,
+      minHandDetectionConfidence: .5, minHandPresenceConfidence: .45, minTrackingConfidence: .45,
+    };
+    this._launch = { model, options };
+    if (preferred === 'auto') {
+      let best = null; try { best = localStorage.getItem('hz.delegate'); } catch { /* bloqueado */ }
+      try {
+        await this.#startWorker(best === 'CPU' ? ['CPU'] : ['GPU', 'CPU']);
+        this.trial = !best && this.delegate === 'GPU' ? { stage: 'gpu', n: 0, sum: 0 } : null;
+        return;
+      } catch (err) { console.info('[mãos] worker indisponível, usando a thread principal:', err.message); }
+      if (gen !== this._gen) return;
+    }
+    await this.#startMain(model, options, preferred === 'cpu' ? ['CPU'] : ['GPU', 'CPU']);
+  }
+
+  /**
+   * No modo automático, a GPU só fica se for rápida de verdade neste aparelho.
+   * Lenta ou travada, a CPU é testada e o mais rápido dos dois fica gravado.
+   */
+  async #judge(ms) {
+    const t = this.trial;
+    if (!t || ++t.n <= 4) return;                 // os primeiros quadros incluem a compilação
+    t.sum += ms;
+    if (t.n < 14) return;
+    const avg = t.sum / 10;
+    if (t.stage === 'gpu' && avg > 60) return this.#swap('CPU', { stage: 'cpu', n: 0, sum: 0, gpu: avg });
+    if (t.stage === 'cpu' && avg > t.gpu) return this.#swap('GPU', null, 'GPU');
+    this.trial = null; this.#remember(this.delegate);
+  }
+  #remember(d) { try { localStorage.setItem('hz.delegate', d); } catch { /* bloqueado */ } }
+  async #swap(delegate, trial, keep) {
+    const gen = this._gen;
+    this.worker?.terminate(); this.worker = null; this.mode = 'off'; this.trial = null;
+    if (keep) this.#remember(keep);
+    try { await this.#startWorker([delegate]); if (gen === this._gen) this.trial = trial; }
+    catch { if (gen === this._gen) this.start({ preferred: 'main' }).catch(() => {}); }
+  }
+
+  #startWorker(delegates) {
+    const { model, options } = this._launch;
+    return new Promise((resolve, reject) => {
+      const w = new Worker(new URL('./hand-worker.js', import.meta.url));
+      const fail = msg => { clearTimeout(timer); w.terminate(); if (this.worker === w) this.worker = null; reject(new Error(msg)); };
+      const timer = setTimeout(() => fail('tempo esgotado'), 60000);
+      this.worker = w;
+      w.onerror = e => fail(e.message || 'erro no worker');
+      w.onmessage = ({ data }) => {
+        if (data.type === 'ready') { clearTimeout(timer); this.mode = 'worker'; this.delegate = data.delegate; this.busy = false; this.flying = 0; this.#watch(); resolve(); }
+        else if (data.type === 'failed') fail(data.message);
+        else {
+          this.flying = Math.max(0, this.flying - 1); this.busy = false;
+          if (data.type === 'result') { this.errors = 0; this.#deliver(data.result, data.time, data.ms); this.#next(); }
+          else if (++this.errors > 20) { console.warn('[mãos]', data.message); this.start({ preferred: 'main' }); }
+        }
+      };
+      w.postMessage({ type: 'init', lib: LIB, model, options, delegates });
+    });
+  }
+
+  async #startMain(model, options, delegates) {
+    const { FilesetResolver, HandLandmarker } = await import(LIB + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(LIB + '/wasm');
+    let last;
+    for (const delegate of delegates) {
+      try {
+        this.landmarker = await HandLandmarker.createFromOptions(files, {
+          ...options, baseOptions: { modelAssetBuffer: new Uint8Array(model.slice(0)), delegate },
+        });
+        this.mode = 'main'; this.delegate = delegate; this.busy = false;
+        return;
+      } catch (err) { last = err; }
+    }
+    throw last;
+  }
+
+  stop() {
+    this._gen++;
+    this.worker?.terminate(); this.worker = null;
+    this.landmarker?.close?.(); this.landmarker = null;
+    this.mode = 'off'; this.busy = false;
+  }
+
+  #deliver(result, time, ms) {
+    const s = this.stats, now = performance.now();
+    s.ms += (ms - s.ms) * .1;
+    if (s.last) s.hz += (1000 / Math.max(1, now - s.last) - s.hz) * .08;
+    s.last = now;
+    this.onResult(result, time);
+    if (this.mode === 'worker') this.#judge(ms);
+  }
+
+  /** Cada quadro novo da câmera segue na hora para o detector, sem esperar o próximo quadro da tela. */
+  #watch() {
+    const v = this.video; if (!v.requestVideoFrameCallback || this.watching) return; this.watching = true;
+    const step = () => { if (this.mode !== 'worker') { this.watching = false; return; } v.requestVideoFrameCallback(step); this.#next(); }; v.requestVideoFrameCallback(step);
+  }
+  #next() { if (this.gate?.() !== false) this.pump(performance.now()); }
+  /** Quantas mãos procurar. Com uma só, o detector não gasta tempo atrás da segunda e fica bem mais rápido. */
+  setHands(n) { if (this.maxHands === n) return; this.maxHands = n; if (this._launch) this._launch.options.numHands = n; if (this.worker) this.worker.postMessage({ type: 'hands', n }); else this.landmarker?.setOptions?.({ numHands: n }); }
+
+  /** Só envia quando há imagem nova e o detector está livre (ou quase: o quadro seguinte já fica à espera). */
+  pump(now) {
+    const v = this.video;
+    // Detector preso há 8 s na GPU: troca para a CPU sem esperar mais.
+    if (this.flying && this.mode === 'worker' && this.delegate === 'GPU' && this.trial && now - this.lastSent > 8000) { this.busy = false; this.flying = 0; this.#swap('CPU', null, 'CPU'); return; }
+    if (this.mode === 'off' || this.busy || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastFrame) return;
+    // Na thread principal, a detecção divide tempo com a interface: espaça conforme o custo dela.
+    const gap = this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
+    if (now - this.lastSent < gap) return;
+    this.lastFrame = v.currentTime; this.lastSent = now; this.flying++; this.busy = this.mode === 'main' || this.flying > 1;
+
+    if (this.mode === 'main') {
+      try {
+        const r = this.landmarker.detectForVideo(v, now);
+        this.#deliver(r, now, performance.now() - now);
+      } catch (err) { if (++this.errors === 1) console.warn('[mãos]', err); }
+      this.busy = false; this.flying = 0;
+      return;
+    }
+    const k = Math.min(1, this.detailSize / Math.max(v.videoWidth, v.videoHeight));
+    const worker = this.worker;
+    createImageBitmap(v, { resizeWidth: Math.round(v.videoWidth * k), resizeHeight: Math.round(v.videoHeight * k), resizeQuality: 'low' })
+      .catch(() => createImageBitmap(v))
+      .then(bitmap => worker.postMessage({ type: 'frame', bitmap, time: now }, [bitmap]))
+      .catch(() => { this.busy = false; this.flying = Math.max(0, this.flying - 1); });
+  }
+}
+
+/* ------------------------------------------------------------------ mão */
+
+const dist3 = (a, i, j) => Math.hypot(a[i * 3] - a[j * 3], a[i * 3 + 1] - a[j * 3 + 1], a[i * 3 + 2] - a[j * 3 + 2]);
+/** Menor distância entre os segmentos a–b e c–d (índices de pontos). dims = 2 ignora a profundidade. */
+function segGap(p, a, b, c, d, dims = 3) {
+  const P = (i, k) => (k < dims ? p[i * 3 + k] : 0);
+  let uu = 0, vv = 0, uv = 0, uw = 0, vw = 0;
+  const u = [0, 0, 0], v = [0, 0, 0], w = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    u[k] = P(b, k) - P(a, k); v[k] = P(d, k) - P(c, k); w[k] = P(a, k) - P(c, k);
+    uu += u[k] * u[k]; vv += v[k] * v[k]; uv += u[k] * v[k]; uw += u[k] * w[k]; vw += v[k] * w[k];
+  }
+  uu ||= 1e-9; vv ||= 1e-9;
+  const D = uu * vv - uv * uv;
+  let s = D > 1e-9 * uu * vv ? clamp((uv * vw - vv * uw) / D, 0, 1) : 1;
+  const t = clamp((uv * s + vw) / vv, 0, 1);
+  s = clamp((uv * t - uw) / uu, 0, 1);
+  return Math.hypot(...w.map((x, k) => x + s * u[k] - t * v[k]));
+}
+const dist2 = (a, i, b, j) => Math.hypot(a[i * 3] - b[j * 3], a[i * 3 + 1] - b[j * 3 + 1]);
+
+export class HandState {
+  constructor(side) {
+    this.side = side;
+    this.visible = false; this.alpha = 0; this.lastSeen = -1e9;
+    this.imageIn = new Float32Array(63); this.worldIn = new Float32Array(63);
+    this.pts = new Float32Array(63);      // filtrado, em unidades da tela (maior lado = 1)
+    this.world = new Float32Array(63);    // filtrado, em metros
+    this.shown = new Float32Array(63);    // o que se desenha: contínuo a cada quadro da tela, mesmo entre detecções
+    this.vel = new Float32Array(63); this.prev = new Float32Array(63); this.flow = new Float32Array(63);      // velocidade medida, leitura anterior e velocidade do desenho
+    this.cam = new Float32Array(63);      // no espaço da câmera, em metros
+    this.fImage = new OneEuroBank(63, 1.4, 45);
+    this.fWorld = new OneEuroBank(63, 1.6, 11);
+    this.fCursor = new OneEuroBank(2, 1.0, 14);
+    this.depth = .45; this.palm = .15;
+    this.area = null;                     // onde a mão e o antebraço estão no vídeo, de 0 a 1
+
+    this.ratio = 1; this.strength = 0; this.pinching = false; this._pinchVotes = 0; this.fall = 0; this.closest = 1; this.rate = 25;
+    this.open = false; this.fist = false; this.gun = false; this.hammer = false; this.trigger = false;
+    this.palmFacing = 0; this.palmTime = 0; this.palmLatched = false;
+    this.cursor = { x: 0, y: 0 }; this.hist = []; this.offset = { x: 0, y: 0 }; this.lock = null;
+    this.cock = .45; this.thumbLow = 0;
+    this.aim = { x: 0, y: -1 }; this.dirAvg = null; this.reloadAt = 0;
+    this.events = [];
+
+    // Preenchido pela interação e lido pelo desenho do cursor.
+    this.hold = 0; this.hot = false; this.snap = null; this.snapX = this.snapY = 0; this.ping = 0; this.hitDist = 2; this.pointing = true;
+    this.mismatch = 0;
+  }
+
+  /** Nova detecção. lm e wl vêm do MediaPipe; map() converte para unidades da tela. */
+  observe(lm, wl, map, t) {
+    let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of lm) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+    const bx = lm[0].x + (lm[0].x - lm[9].x) * 1.6, by = lm[0].y + (lm[0].y - lm[9].y) * 1.6;
+    this.area = [Math.min(x0, bx) - .03, Math.min(y0, by) - .04, Math.max(x1, bx) + .03, Math.max(y1, by) + .04];
+    const appeared = !this.visible;
+    for (let i = 0; i < 21; i++) {
+      map(lm[i], this.imageIn, i * 3);
+      const w = wl?.[i] ?? lm[i];
+      this.worldIn[i * 3] = w.x; this.worldIn[i * 3 + 1] = w.y; this.worldIn[i * 3 + 2] = w.z;
+    }
+    if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; }
+    this.fImage.filter(this.imageIn, t / 1000, this.pts);
+    this.fWorld.filter(this.worldIn, t / 1000, this.world);
+    if (appeared) { this.shown.set(this.pts); this.vel.fill(0); this.flow.fill(0); this.offset.x = this.offset.y = 0; }
+    else {
+      const step = clamp((t - this.lastSeen) / 1000, .008, .2), k = 1 - Math.exp(-step * FLOW.vel);
+      for (let i = 0; i < 63; i++) this.vel[i] += ((this.imageIn[i] - this.prev[i]) / step - this.vel[i]) * k;
+    }
+    this.prev.set(this.imageIn);
+    this.visible = true; this.lastSeen = t;
+    this.#gestures(t);
+    if (appeared) this.events.push('appear');
+  }
+
+  #gestures(t) {
+    const p = this.pts, w = this.world;
+    // Tamanho da palma pelo maior dos dois eixos: resiste à mão inclinada para a câmera.
+    this.palm = Math.max(dist3(p, 0, 9), 1.45 * dist3(p, 5, 17), .02);
+    const wp = Math.max(dist3(w, 0, 9), 1.45 * dist3(w, 5, 17), .02);
+
+    // Quem pinça encosta as polpas, não as pontas: mede entre as últimas falanges inteiras.
+    // A imagem é precisa mas não vê profundidade; o modelo 3D vê, com mais ruído. Dedos afastados
+    // na imagem nunca são pinça; juntos na imagem, o 3D decide se um só passa na frente do outro.
+    const flat = segGap(p, 3, 4, 7, 8, 2) / this.palm, deep = segGap(w, 3, 4, 7, 8) / wp;
+    const tips = .5 * dist3(w, 4, 8) / wp + .5 * dist2(p, 4, p, 8) / this.palm;
+    const ratio = Math.max(flat, .5 * flat + .36 * deep + .14 * tips);
+    const step = clamp((t - (this._gt ?? t - 40)) / 1000, .01, .2); this._gt = t;
+    this.rate += (1 / step - this.rate) * .1;
+    const before = this.ratio;
+    this.ratio += (ratio - this.ratio) * (ratio < this.ratio ? .85 : .7);
+    this.fall = Math.max(this.fall * Math.exp(-step * 7), (before - this.ratio) / step);     // velocidade recente de fechamento, em palmas/s
+    this.strength = clamp((.72 - this.ratio) / (.72 - PINCH.on), 0, 1);
+
+    const ext = (tip, pip) => dist3(w, tip, 0) > dist3(w, pip, 0) * 1.12;
+    const curl = (tip, pip) => dist3(w, tip, 0) < dist3(w, pip, 0) * 1.04;
+    const index = ext(8, 6), others = [[12, 10], [16, 14], [20, 18]];
+    const extended = others.filter(([a, b]) => ext(a, b)).length;
+    const curled = others.filter(([a, b]) => curl(a, b)).length;
+    this.fist = dist3(w, 8, 5) / wp < .34 && curled >= 2;
+    this.open = index && extended === 3 && this.ratio > .55;
+
+    // Fecha encostando, ou num movimento de pinça que parou quase encostado (cada mão mede um pouco diferente).
+    // Solta em relação ao ponto mais fechado daquela pinça, para não escapar no meio de um arraste.
+    const confirm = this.rate < 15 ? 1 : 2;            // detector lento: uma leitura já basta
+    if (!this.pinching) {
+      const stopped = before - this.ratio < .02 && this.ratio < PINCH.soft && this.fall > 1.3;
+      this._pinchVotes = (this.ratio < PINCH.on || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
+      if (this._pinchVotes >= confirm || (this._pinchVotes && (this.ratio < PINCH.on - .1 || (this.ratio < PINCH.on && this.fall > 2.2)))) { this.closest = this.ratio; this.#setPinch(true, t); }
+    } else {
+      this.closest = Math.min(this.closest, this.ratio);
+      const off = clamp(this.closest + .17, PINCH.on + .08, PINCH.off + .06);
+      this._pinchVotes = this.ratio > off ? this._pinchVotes + 1 : 0;
+      if (this._pinchVotes >= confirm || this.ratio > .6) this.#setPinch(false, t);
+    }
+
+    // Arminha: indicador esticado, demais dedos fechados. O polegar é o cão do gatilho.
+    const wasGun = this.gun;
+    this.gun = index && curled >= 2;
+    const thumb = Math.min(dist3(w, 4, 5), dist3(w, 4, 6)) / wp;
+    if (!this.gun) this.hammer = false;
+    else {
+      // O repouso do polegar muda de pessoa para pessoa: o disparo é medido a partir dele, sem limite fixo.
+      if (!wasGun) { this.cock = Math.max(thumb, .38); this.hammer = false; }
+      if (!this.hammer) {
+        this.cock = Math.max(.38, this.cock + (thumb - this.cock) * (thumb > this.cock ? .5 : .012));
+        if (thumb < this.cock - .15) { this.hammer = true; this.thumbLow = thumb; }
+      } else {
+        this.thumbLow = Math.min(this.thumbLow, thumb);
+        if (thumb > this.thumbLow + .1) this.hammer = false;
+      }
+    }
+    this.trigger = this.pinching || this.hammer;
+
+    // Palma para a câmera: o sentido da base da mão depende do lado.
+    const ax = p[15] - p[0], ay = p[16] - p[1], bx = p[51] - p[0], by = p[52] - p[1];
+    const cross = (ax * by - ay * bx) / (this.palm * this.palm);
+    this.palmFacing = this.side === 'right' ? -cross : cross;
+
+    // Recarga: apontar a mão para baixo ou girar o punho rápido.
+    let dx = (p[15] + p[27]) / 2 - p[0], dy = (p[16] + p[28]) / 2 - p[1];
+    const len = Math.hypot(dx, dy) || 1e-4; dx /= len; dy /= len;
+    const spread = len / this.palm;                     // baixo quando a mão aponta para a frente
+    this.dirAvg ??= { x: dx, y: dy };
+    const turn = Math.abs(Math.atan2(this.dirAvg.x * dy - this.dirAvg.y * dx, this.dirAvg.x * dx + this.dirAvg.y * dy));
+    this.dirAvg.x += (dx - this.dirAvg.x) * .16; this.dirAvg.y += (dy - this.dirAvg.y) * .16;
+    if (spread > .5 && (dy > .4 || turn > .95) && t > this.reloadAt) { this.reloadAt = t + 1100; this.events.push('reload'); }
+  }
+
+  #setPinch(on, t) {
+    this.pinching = on; this._pinchVotes = 0;
+    if (on) {
+      // Fechar os dedos puxa a mira: volta para onde ela estava quando eles começaram a fechar.
+      let past = this.cursor;
+      for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t > t - 240; i--) { past = this.hist[i]; if (past.s < .42) break; }
+      this.lock = { x: past.x, y: past.y, broken: false, fresh: true };
+    } else this.lock = null;
+    this.events.push(on ? 'pinchstart' : 'pinchend');
+  }
+
+  lose() {
+    this.visible = false;
+    if (this.pinching) { this.pinching = false; this.events.push('pinchcancel'); }
+    this.trigger = this.hammer = this.gun = this.open = false;
+    this.lock = null; this.hold = 0; this.palmTime = 0; this.palmLatched = false; this.strength = 0;
+    this.events.push('vanish');
+  }
+
+  /** A cada quadro desenhado. */
+  update(dt, now, view, grace = LOST_GRACE_MS) {
+    if (this.visible && now - this.lastSeen > (this.pinching ? grace * 1.6 : grace)) this.lose();
+    this.alpha += ((this.visible ? 1 : 0) - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
+    if (!this.visible) { if (this.alpha < .01) this.alpha = 0; return; }
+
+    // A detecção chega atrasada e em saltos. Leva cada ponto até onde ele já deve estar agora, pela velocidade,
+    // e segue esse alvo com uma mola sem oscilação: o movimento sai contínuo e colado na mão de verdade.
+    const s = this.shown, v = this.flow, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring;
+    const w = 2 / FLOW.spring, x = w * dt, ease = 1 / (1 + x + .48 * x * x + .235 * x * x * x);
+    for (let i = 0; i < 63; i++) {
+      // Parada, a mão não é prevista (seria só ruído); em movimento, desconta também o atraso do filtro.
+      const u = this.vel[i], sure = u * u / (u * u + FLOW.still * FLOW.still), late = Math.min(.05, 1 / (TAU * (this.fImage.minCutoff + this.fImage.beta * Math.abs(this.fImage.dx[i]))));
+      const goal = this.pts[i] + u * sure * (lead + late), off = s[i] - goal, tmp = (v[i] + w * off) * dt; v[i] = (v[i] - w * tmp) * ease; s[i] = goal + (off + tmp) * ease;
+    }
+
+    // Profundidade pela perspectiva: palma maior na imagem = mão mais perto.
+    const d = clamp(REAL_PALM_M * view.f / (this.palm * U), .16, .95);
+    this.depth += (d - this.depth) * (1 - Math.exp(-dt * 12));
+    for (let i = 0; i < 21; i++) {
+      const z = Math.max(.08, this.depth * (1 + s[i * 3 + 2] * U / view.f));
+      this.cam[i * 3] = (s[i * 3] * U - view.W / 2) / view.f * z;
+      this.cam[i * 3 + 1] = -(s[i * 3 + 1] * U - view.H / 2) / view.f * z;
+      this.cam[i * 3 + 2] = -z;
+    }
+
+    // Mira: base estável (juntas do indicador e do polegar) projetada na direção da mão.
+    const vx = (s[15] + s[27]) / 2 - s[0], vy = (s[16] + s[28]) / 2 - s[1];
+    this.aim.x = vx; this.aim.y = vy;
+    let cx = ((s[15] + s[6]) / 2 + vx * 1.4) * U, cy = ((s[16] + s[7]) / 2 + vy * 1.4) * U;
+    cx = view.W / 2 + (cx - view.W / 2) * 1.16;
+    cy = view.H / 2 + (cy - view.H / 2) * 1.16;
+    this.fCursor.filter([cx / U, cy / U], now / 1000, this._c ??= new Float32Array(2));
+    cx = this._c[0] * U; cy = this._c[1] * U;
+
+    this.hist.push({ x: this.cursor.x, y: this.cursor.y, t: now, s: this.strength });
+    while (this.hist.length > 40 || now - this.hist[0]?.t > 300) this.hist.shift();
+
+    const L = this.lock, o = this.offset;
+    if (L) {
+      if (L.fresh) { o.x = L.x - cx; o.y = L.y - cy; L.fresh = false; }
+      let px = cx + o.x, py = cy + o.y;
+      if (!L.broken) {
+        const mx = px - L.x, my = py - L.y, m = Math.hypot(mx, my), dead = U * .02;
+        if (m < dead) { px = L.x; py = L.y; }
+        else { L.broken = true; o.x -= mx / m * dead; o.y -= my / m * dead; px = cx + o.x; py = cy + o.y; }
+      }
+      cx = px; cy = py;
+    } else {
+      const f = Math.exp(-dt * 9);
+      o.x *= f; o.y *= f; cx += o.x; cy += o.y;
+      // Dedos fechando: a mira fica mais pesada, para não fugir do alvo no último instante.
+      const heavy = this.fall > .8 ? clamp((this.strength - .4) / .5, 0, 1) * .8 : 0;
+      if (heavy) { const k = 1 - heavy; cx = this.cursor.x + (cx - this.cursor.x) * k; cy = this.cursor.y + (cy - this.cursor.y) * k; }
+    }
+    const speed = Math.hypot(cx - this.cursor.x, cy - this.cursor.y) / U / Math.max(dt, .001);
+    this.cursor.x = clamp(cx, 1, view.W - 2);
+    this.cursor.y = clamp(cy, 1, view.H - 2);
+
+    // Palma aberta e parada, virada para a câmera: menu universal.
+    if (this.open && this.palmFacing > .42 && !this.pinching && speed < .5) {
+      this.palmTime += dt;
+      if (this.palmTime > PALM_MENU_S && !this.palmLatched) { this.palmLatched = true; this.events.push('palm'); }
+    } else if (this.palmTime > 0) {
+      this.palmTime = Math.max(0, this.palmTime - dt * 3);
+      if (!this.palmTime) this.palmLatched = false;
+    }
+  }
+
+  get palmProgress() { return this.palmLatched ? 0 : clamp((this.palmTime - .15) / (PALM_MENU_S - .15), 0, 1); }
+}
+
+/* ------------------------------------------------------------------ rastreador */
+
+export class HandTracker {
+  constructor(video) {
+    this.left = new HandState('left');
+    this.right = new HandState('right');
+    this.hands = [this.left, this.right];
+    this.view = { W: 1, H: 1, f: 1 };
+    this.video = video;
+    this.enabled = true;
+    this.engine = new HandEngine(video, (r, t) => this.ingest(r, t)); this.engine.gate = () => this.enabled && !this.locked;
+    this.pairEvents = [];
+    this._tap = { inside: false, last: 0 };
+    this.everSeen = false;
+  }
+
+  start(opts) { return this.engine.start(opts); }
+  /** Trava temporária (cinema): a câmera segue ligada, mas nenhuma mão é procurada. */
+  setLocked(on) { this.locked = on; if (on) for (const h of this.hands) { if (h.visible) h.lose(); h.events.length = 0; } }
+  setEnabled(on) { this.enabled = on; if (!on) for (const h of this.hands) if (h.visible) h.lose(); }
+
+  /** Aceita um resultado no formato do HandLandmarker. */
+  ingest(result, t) {
+    if (!this.enabled || this.locked) return;
+    const { W, H } = this.view, U = Math.max(W, H);
+    const vw = this.video.videoWidth || W, vh = this.video.videoHeight || H;
+    const scale = Math.max(W / vw, H / vh);                     // mesmo corte do object-fit: cover
+    const ox = (vw * scale - W) / 2, oy = (vh * scale - H) / 2;
+    const map = (p, out, o) => {
+      out[o] = (p.x * vw * scale - ox) / U;
+      out[o + 1] = (p.y * vh * scale - oy) / U;
+      out[o + 2] = p.z * vw * scale / U;
+    };
+
+    const found = (result.landmarks || []).slice(0, 2).map((lm, i) => {
+      const c = [0, 0, 0]; map(lm[9], c, 0);
+      const cat = (result.handedness || result.handednesses)?.[i]?.[0];
+      return { lm, wl: result.worldLandmarks?.[i], x: c[0], y: c[1], label: (cat?.categoryName || 'Right').toLowerCase() };
+    });
+
+    // Associa por continuidade e rótulo juntos: um rótulo que pisca não troca as mãos.
+    const cost = (d, h) => {
+      const near = h.visible && h.mismatch < 12 ? Math.hypot(h.pts[27] - d.x, h.pts[28] - d.y) : .35;
+      return near + (d.label === h.side ? 0 : .25);
+    };
+    let pairs = [];
+    if (found.length === 1) {
+      const [d] = found;
+      pairs = [[d, cost(d, this.left) < cost(d, this.right) ? this.left : this.right]];
+    } else if (found.length === 2) {
+      const [a, b] = found;
+      const straight = cost(a, this.left) + cost(b, this.right), swapped = cost(a, this.right) + cost(b, this.left);
+      // Duas detecções da mesma mão física: fica só uma.
+      if (Math.hypot(a.x - b.x, a.y - b.y) < .035) pairs = [[a, cost(a, this.left) < cost(a, this.right) ? this.left : this.right]];
+      else pairs = straight <= swapped ? [[a, this.left], [b, this.right]] : [[a, this.right], [b, this.left]];
+    }
+    for (const [d, h] of pairs) {
+      h.mismatch = d.label === h.side ? 0 : h.mismatch + 1;
+      h.observe(d.lm, d.wl, map, t);
+      this.everSeen = true;
+    }
+    if (this.left.visible && this.right.visible) this.#pairGestures(t);
+    else this._tap.inside = false;
+  }
+
+  /** Toque duplo do indicador de uma mão no pulso ou na palma da outra. */
+  #pairGestures(t) {
+    const touch = (a, b) => {
+      if (a.pinching || b.pinching || dist2(a.pts, 0, b.pts, 0) < b.palm * .9) return 9;
+      const palm = [(b.pts[0] + b.pts[15] + b.pts[51]) / 3, (b.pts[1] + b.pts[16] + b.pts[52]) / 3, 0];
+      return Math.min(dist2(a.pts, 8, b.pts, 0), dist2(a.pts, 8, palm, 0)) / b.palm;
+    };
+    const d = Math.min(touch(this.left, this.right), touch(this.right, this.left)), s = this._tap;
+    if (!s.inside && d < .4) {
+      s.inside = true;
+      if (t - s.last < 950) { this.pairEvents.push('doubletap'); s.last = 0; } else s.last = t;
+    } else if (s.inside && d > .68) s.inside = false;
+
+    // Uma mão encostada na outra também recarrega a arma.
+    const gap = dist2(this.left.pts, 9, this.right.pts, 9) / Math.max(this.left.palm, this.right.palm);
+    if (gap < .95 && !this._joined) { this._joined = true; this.pairEvents.push('join'); }
+    else if (gap > 1.5) this._joined = false;
+  }
+
+  update(dt, now) {
+    if (this.enabled && !this.locked) this.engine.pump(now);
+    // Em aparelhos lentos, a tolerância acompanha o intervalo entre detecções para a mão não piscar.
+    const hz = this.engine.stats.hz, grace = hz > .5 ? clamp(2600 / hz, LOST_GRACE_MS, 1200) : LOST_GRACE_MS;
+    for (const h of this.hands) h.update(dt, now, this.view, grace);
+  }
+}
+
+/* ------------------------------------------------------------------ desenho */
+
+// [a, b, raio em a, raio em b], raios em metros
+const BONES = [
+  [0, 1, .0135, .0135], [1, 2, .0135, .0115], [2, 3, .0112, .0098], [3, 4, .0098, .0082],
+  [0, 5, .0145, .0118], [0, 9, .0145, .0118], [0, 13, .0145, .0112], [0, 17, .0145, .0108],
+  [1, 5, .0115, .0105], [5, 9, .0118, .0118], [9, 13, .0118, .0112], [13, 17, .0112, .0108],
+  [5, 6, .0104, .0090], [6, 7, .0090, .0080], [7, 8, .0080, .0070],
+  [9, 10, .0104, .0091], [10, 11, .0091, .0081], [11, 12, .0081, .0071],
+  [13, 14, .0099, .0086], [14, 15, .0086, .0077], [15, 16, .0077, .0067],
+  [17, 18, .0091, .0077], [18, 19, .0077, .0068], [19, 20, .0068, .0060],
+  [21, 22, .0088, .0088], [22, 23, .0088, .0084], [23, 24, .0084, .0076], [25, 5, .0112, .0112],          // pele entre os dedos e do polegar
+];
+/** Pontos extras, no meio de dois ossos: [a, b, fração]. */
+const EXTRA = [[5, 6, .26], [9, 10, .26], [13, 14, .26], [17, 18, .24], [1, 2, .6]];
+const FADE = [.05, .3, .6, .8, 1, .62, .78, .9, 1, .62, .78, .9, .96, .6, .76, .88, .94, .56, .74, .86, .92]; for (const [a, b, k] of EXTRA) FADE.push(FADE[a] + (FADE[b] - FADE[a]) * k);
+
+/** Placas entre os ossos: sem elas sobram frestas na palma e na base dos dedos. */
+const SKIN = [[0, 1, 5], [0, 5, 9], [0, 9, 13], [0, 13, 17], [1, 25, 5], [5, 9, 22], [5, 22, 21], [9, 13, 23], [9, 23, 22], [13, 17, 24], [13, 24, 23]];
+const GIRTH = [.0135, .0125, .0113, .0098, .0082, .0116, .0095, .008, .007, .0117, .0096, .0081, .0071, .0111, .0091, .0077, .0067, .0107, .0082, .0068, .006, .0086, .0086, .0082, .0074, .0112];
+const SKIN_VERT = /* glsl */`
+  attribute vec3 aN; attribute float aFade; uniform float uInflate; varying vec3 vN, vPos; varying float vF, vT;
+  void main() { vT = .3; vN = aN; vF = aFade; vPos = position + aN * uInflate; gl_Position = projectionMatrix * vec4(vPos, 1.); }`;
+
+const CAPSULE_VERT = /* glsl */`
+  attribute float aT;
+  attribute vec3 iA, iB;
+  attribute vec4 iP;
+  uniform float uInflate;
+  varying vec3 vN, vPos; varying float vF, vT;
+  void main() {
+    vT = aT;
+    vec3 ax = iB - iA; float L = length(ax); ax = L > 1e-5 ? ax / L : vec3(0., 1., 0.);
+    vec3 u = normalize(abs(ax.y) < .9 ? cross(ax, vec3(0., 1., 0.)) : cross(ax, vec3(1., 0., 0.)));
+    vec3 w = cross(u, ax);
+    vec3 n = position.x * u + position.y * ax + position.z * w;
+    vPos = mix(iA, iB, aT) + n * (mix(iP.x, iP.y, aT) + uInflate);
+    vN = n; vF = mix(iP.z, iP.w, aT);
+    gl_Position = projectionMatrix * vec4(vPos, 1.);
+  }`;
+
+function capsuleGeometry(rings = 4, seg = 12) {
+  const pos = [], t = [], idx = [];
+  const rows = (rings + 1) * 2;
+  for (let r = 0; r < rows; r++) {
+    const top = r <= rings, phi = (top ? r : r - 1) / (rings * 2) * Math.PI;
+    for (let s = 0; s <= seg; s++) {
+      const a = s / seg * TAU;
+      pos.push(Math.sin(phi) * Math.cos(a), Math.cos(phi), Math.sin(phi) * Math.sin(a)); t.push(top ? 1 : 0);
+    }
+  }
+  const c = seg + 1;
+  for (let r = 0; r < rows - 1; r++) for (let s = 0; s < seg; s++) {
+    const i = r * c + s;
+    idx.push(i, i + 1, i + c, i + 1, i + c + 1, i + c);
+  }
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(t, 1));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Estilos de mão: contorno normal, contorno na pinça, brilho e cor das faíscas. */
+const STYLES = {
+  quest: { id: 0, line: [.80, .96, 1], pinch: [.35, .72, 1], glow: [.35, .78, 1], sparks: [[.45, .8, 1], [1, 1, 1]] },
+  neon: { id: 1, line: [1, .25, .85], pinch: [.2, 1, 1], glow: [1, .1, .75], sparks: [[1, .2, .8], [.1, 1, 1]] },
+  robot: { id: 2, line: [.32, .36, .42], pinch: [1, .6, .15], glow: [1, .5, .1], sparks: [[1, .62, .15], [1, .95, .6]] },
+  ghost: { id: 3, line: [.75, 1, .9], pinch: [1, 1, 1], glow: [.45, 1, .8], sparks: [[.6, 1, .85], [1, 1, 1]] },
+  galaxy: { id: 4, line: [.72, .45, 1], pinch: [1, .6, .95], glow: [.5, .25, 1], sparks: [[.65, .4, 1], [1, .55, .9]] },
+};
+const BODY = /* glsl */`
+  float h2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  void main() {
+    vec3 N = normalize(vN), V = normalize(-vPos); float f = pow(1. - abs(dot(N, V)), 2.2), fade = smoothstep(0., .5, vF), a; vec3 c;
+    if (uStyle == 1) {
+      c = mix(vec3(1., .12, .72), vec3(.08, .95, 1.), .5 + .5 * sin(vPos.y * 26. + vPos.x * 17. + uTime * 1.6)); c *= .8 + f; a = .10 + f * .8 + .10 * smoothstep(.85, 1., sin(vPos.y * 90. - uTime * 7.));
+    } else if (uStyle == 2) {
+      vec3 L = normalize(vec3(.35, .8, .55)); float d = max(dot(N, L), 0.), s = pow(max(dot(reflect(-L, N), V), 0.), 36.), joint = smoothstep(.17, .11, min(vT, 1. - vT)), seam = smoothstep(.045, .025, abs(vT - .5));
+      c = mix(vec3(.55, .60, .68), vec3(.10, .115, .15), joint) * (.30 + .8 * d) + s * .85 + f * vec3(.18, .30, .42); c = mix(c, vec3(1., .52, .10) * (1.1 + uPinch * .7 + .25 * sin(uTime * 4.)), seam); a = .97; fade = smoothstep(0., .25, vF);
+    } else if (uStyle == 3) {
+      float w = sin(vPos.x * 70. + uTime * 1.7) * sin(vPos.y * 55. - uTime * 1.2) * sin(vPos.z * 60. + uTime); c = mix(vec3(.50, 1., .84), vec3(1.), f); a = .11 + f * .6 + w * .12; fade *= .75 + .25 * sin(uTime * 1.3);
+    } else if (uStyle == 4) {
+      vec2 q = gl_FragCoord.xy / 9., i = floor(q); float r = h2(i), st = step(.9, r) * smoothstep(.42, .0, length(fract(q) - .5)) * (.5 + .5 * sin(uTime * 3. + r * 60.));
+      float n = .5 + .5 * sin(vPos.x * 34. + sin(vPos.y * 27. + uTime * .5) * 1.7), m = .5 + .5 * sin(vPos.y * 38. - uTime * .7 + n * 2.); c = mix(vec3(.07, .03, .24), vec3(.62, .13, .62), n * n); c = mix(c, vec3(.10, .34, .92), m * m * .7) + st * 1.3 + f * vec3(.62, .40, 1.) * .8; a = .88;
+    } else { c = mix(vec3(.36, .74, 1.), vec3(.88, .98, 1.), f); a = .13 + f * .5; }
+    gl_FragColor = vec4(c, a * fade * uAlpha);
+  }`;
+
+/** Faíscas e anel do portal, no espaço da câmera, por cima de tudo. */
+class Sparks {
+  constructor(scene, n = 420) {
+    this.n = n; this.i = 0; this.live = 0; this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.c = new Float32Array(n * 3); this.a = new Float32Array(n * 2); this.t = new Float32Array(n * 2);
+    const g = new THREE.BufferGeometry(), at = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s).setUsage(THREE.DynamicDrawUsage)); at('position', this.p, 3); at('aC', this.c, 3); at('aA', this.a, 2);
+    this.uPx = { value: 600 };
+    this.mesh = new THREE.Points(g, new THREE.ShaderMaterial({
+      uniforms: { uPx: this.uPx }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: 'attribute vec3 aC; attribute vec2 aA; uniform float uPx; varying vec4 vC; void main(){ vC = vec4(aC, aA.x); gl_PointSize = aA.x > 0. ? min(40., aA.y * uPx / max(.05, -position.z)) : 0.; gl_Position = projectionMatrix * vec4(position, 1.); }',
+      fragmentShader: 'varying vec4 vC; void main(){ float d = length(gl_PointCoord - .5) * 2., g = pow(max(0., 1. - d), 1.9); gl_FragColor = vec4(mix(vC.rgb, vec3(1.), g * .8), g * vC.a); }',
+    }));
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 15; scene.add(this.mesh);
+  }
+  emit(x, y, z, vx, vy, vz, c, size, life) { const i = this.i; this.i = (i + 1) % this.n; this.p.set([x, y, z], i * 3); this.v.set([vx, vy, vz], i * 3); this.c.set(c, i * 3); this.a[i * 2 + 1] = size; this.t[i * 2] = this.t[i * 2 + 1] = life; this.live = Math.max(this.live, life); }
+  burst(x, y, z, colors, n, speed, size, life) { for (let k = 0; k < n; k++) { const a = Math.random() * TAU, u = Math.random() * 2 - 1, r = Math.sqrt(1 - u * u), s = speed * (.25 + Math.random() * .75); this.emit(x, y, z, Math.cos(a) * r * s, u * s + speed * .25, Math.sin(a) * r * s * .5, colors[k % colors.length], size * (.5 + Math.random()), life * (.5 + Math.random() * .6)); } }
+  update(dt) {
+    if ((this.mesh.visible = this.live > 0) === false) return; this.live -= dt; const { p, v, a, t } = this, drag = Math.exp(-3 * dt);
+    for (let i = 0; i < this.n; i++) { if (t[i * 2] <= 0) { a[i * 2] = 0; continue; } t[i * 2] -= dt; const o = i * 3; v[o] *= drag; v[o + 1] = v[o + 1] * drag - .55 * dt; v[o + 2] *= drag; p[o] += v[o] * dt; p[o + 1] += v[o + 1] * dt; p[o + 2] += v[o + 2] * dt; a[i * 2] = Math.max(0, t[i * 2] / t[i * 2 + 1]); }
+    const g = this.mesh.geometry.attributes; g.position.needsUpdate = g.aC.needsUpdate = g.aA.needsUpdate = true;
+  }
+}
+
+export class HandRenderer {
+  constructor(canvas) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, stencil: true, premultipliedAlpha: true });
+    this.renderer.setClearColor(0, 0);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(60, 1, .02, 30);
+    this.canvas = canvas;
+    this.shown = true;
+    this.uStyle = { value: 0 }; this.uTime = { value: 0 }; this.lines = { line: { value: new THREE.Vector3() }, pinch: { value: new THREE.Vector3() }, glow: { value: new THREE.Vector3() } }; this.setStyle('quest');
+    this.models = { left: this.#build(0), right: this.#build(1) };
+    this.fx = new Sparks(this.scene); this.sparks = true; this.was = {}; this.last = 0;
+    // Anel de fogo do portal: um retângulo do tamanho da tela, só desenhado durante a troca de ambiente.
+    this.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      uniforms: { uC: { value: new THREE.Vector2() }, uR: { value: 0 }, uK: { value: 0 }, uTime: this.uTime, uSize: { value: new THREE.Vector2(1, 1) }, uA: { value: new THREE.Vector3(1, .55, .15) }, uB: { value: new THREE.Vector3(.3, .7, 1) } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: /* glsl */`varying vec2 vUv; uniform vec2 uC, uSize; uniform float uR, uK, uTime; uniform vec3 uA, uB;
+        float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+        float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+        void main() {
+          vec2 p = vec2(vUv.x, 1. - vUv.y) * uSize - uC; float d = length(p), a = atan(p.y, p.x); vec2 q = vec2(cos(a), sin(a));
+          float w = n(q * 3. + vec2(uTime * 2.2, -uTime)) * 13. + n(q * 9. - uTime * 3.) * 7. - 9., e = d - uR + w;
+          float core = exp(-e * e / 26.), fire = exp(-abs(e) / 17.) * (.35 + .9 * n(vec2(a * 9. + uTime * 5., d * .05 - uTime * 6.))), halo = exp(-abs(e) / 58.) * .24;
+          vec3 c = mix(uA, uB, .5 + .5 * sin(a * 2. + uTime * 4.)); vec3 o = c * (fire + halo) + mix(c, vec3(1.), .8) * core; float m = clamp(max(o.r, max(o.g, o.b)), .0001, 1.); gl_FragColor = vec4(o / m, m * uK);   // alfa = brilho: o que não brilha fica transparente
+        }`,
+    }));
+    this.ring.frustumCulled = false; this.ring.renderOrder = 16; this.ring.visible = false; this.scene.add(this.ring);
+  }
+  setStyle(name) { const s = this.style = STYLES[name] || STYLES.quest; this.uStyle.value = s.id; const T = s === STYLES.quest && this.tint; Object.keys(this.lines).forEach((k, i) => this.lines[k].value.fromArray(T ? T[i] : s[k])); if (T) this.style = { ...s, sparks: this.tintSparks }; this.styleName = name; }
+  /** Cor do tema no estilo padrão das mãos: [contorno, pinça, brilho]. */
+  setTint(t, sparks) { this.tint = t; this.tintSparks = sparks; this.setStyle(this.styleName); }
+  /** Anel do portal em (x, y), raio r em pixels; k vai de 0 a 1. null apaga. */
+  portal(o, view) {
+    this.ring.visible = !!o; if (!o) return; const u = this.ring.material.uniforms; u.uC.value.set(o.x, o.y); u.uR.value = o.r; u.uK.value = o.k; u.uSize.value.set(view.W, view.H); if (o.colors) { u.uA.value.fromArray(o.colors[0]); u.uB.value.fromArray(o.colors[1]); }
+    for (let i = 0; i < 7; i++) { const a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a), x = (o.x + c * o.r - view.W / 2) / view.f, y = -(o.y + s * o.r - view.H / 2) / view.f, k = .35 + Math.random() * .7; this.fx.emit(x, y, -1, -s * k + c * .2, -c * k - s * .2, 0, (o.colors || STYLES.robot.sparks)[i % 2], .02, .55); }
+  }
+
+  #build(order) {
+    const geo = capsuleGeometry(), n = BONES.length;
+    const A = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    const B = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    const P = new Float32Array(n * 4);
+    BONES.forEach(([a, b, ra, rb], i) => P.set([ra, rb, FADE[a], FADE[b]], i * 4));
+    geo.setAttribute('iA', A); geo.setAttribute('iB', B);
+    geo.setAttribute('iP', new THREE.InstancedBufferAttribute(P, 4));
+    geo.instanceCount = n;
+
+    // Pele: duas faces por placa, uma de cada lado, na espessura dos ossos vizinhos.
+    const skin = new THREE.BufferGeometry(), nv = SKIN.length * 6, sp = new THREE.BufferAttribute(new Float32Array(nv * 3), 3).setUsage(THREE.DynamicDrawUsage), sn = new THREE.BufferAttribute(new Float32Array(nv * 3), 3).setUsage(THREE.DynamicDrawUsage), sf = new Float32Array(nv);
+    SKIN.forEach((t, i) => t.forEach((a, j) => { sf[i * 6 + j] = sf[i * 6 + 3 + j] = FADE[a]; }));
+    skin.setAttribute('position', sp); skin.setAttribute('aN', sn); skin.setAttribute('aFade', new THREE.BufferAttribute(sf, 1));
+
+    const group = new THREE.Group(), uAlpha = { value: 0 }, uPinch = { value: 0 };
+    const add = (inflate, frag, opts, ro) => {
+      const m = new THREE.ShaderMaterial({
+        uniforms: { uInflate: { value: inflate }, uAlpha, uPinch, uStyle: this.uStyle, uTime: this.uTime, uLine: this.lines.line, uLine2: this.lines.pinch, uGlow: this.lines.glow }, vertexShader: CAPSULE_VERT,
+        fragmentShader: `varying vec3 vN, vPos; varying float vF, vT; uniform float uAlpha, uPinch, uTime; uniform int uStyle; uniform vec3 uLine, uLine2, uGlow; ${frag.includes('void main') ? frag : `void main(){ ${frag} }`}`,
+        transparent: true, ...opts,
+      });
+      const mesh = new THREE.Mesh(geo, m), sm = m.clone(); sm.uniforms = m.uniforms; sm.vertexShader = SKIN_VERT; sm.side = THREE.DoubleSide; const flat = new THREE.Mesh(skin, sm);
+      for (const x of [mesh, flat]) { x.frustumCulled = false; x.renderOrder = ro * 2 + order; group.add(x); }
+    };
+    const S = THREE;
+    // 1) silhueta no stencil e na profundidade  2) corpo translúcido  3) contorno e dois halos,
+    // cada um só onde o stencil ainda é zero: a união das cápsulas vira um contorno único.
+    add(0, 'gl_FragColor = vec4(0.);', { colorWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: S.AlwaysStencilFunc, stencilZPass: S.ReplaceStencilOp }, 0);
+    add(0, BODY, { depthWrite: false, depthFunc: S.LessEqualDepth }, 1);
+    const shell = { depthTest: false, depthWrite: false, stencilWrite: true, stencilRef: 0, stencilFunc: S.EqualStencilFunc, stencilZPass: S.IncrementStencilOp };
+    add(.0015, 'gl_FragColor = vec4(mix(uLine, uLine2, uPinch), .95 * smoothstep(.05, .55, vF) * uAlpha);', shell, 2);
+    add(.0042, 'gl_FragColor = vec4(uGlow, .26 * smoothstep(.1, .6, vF) * uAlpha);', shell, 3);
+    add(.0080, 'gl_FragColor = vec4(uGlow * .8, .11 * smoothstep(.1, .6, vF) * uAlpha);', shell, 4);
+
+    const quad = new THREE.PlaneGeometry(1, 1);
+    const glow = () => {
+      const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({
+        uniforms: { uA: { value: 0 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+        fragmentShader: 'varying vec2 vUv; uniform float uA; void main(){ float d = length(vUv - .5) * 2.; float g = pow(max(0., 1. - d), 2.4); gl_FragColor = vec4(mix(vec3(.3, .75, 1.), vec3(1.), g), g * uA); }',
+      }));
+      m.renderOrder = 12; m.frustumCulled = false; group.add(m);
+      return m;
+    };
+    const tips = [glow(), glow()];
+
+    const rayGeo = new THREE.BufferGeometry();
+    const rayPos = new THREE.BufferAttribute(new Float32Array(12), 3).setUsage(THREE.DynamicDrawUsage);
+    rayGeo.setAttribute('position', rayPos);
+    rayGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 0, 1, 1], 2));
+    rayGeo.setIndex([0, 1, 2, 2, 1, 3]);
+    const ray = new THREE.Mesh(rayGeo, new THREE.ShaderMaterial({
+      uniforms: { uAlpha, uPinch }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * vec4(position, 1.); }',
+      fragmentShader: `varying vec2 vUv; uniform float uAlpha, uPinch; void main(){
+        float edge = 1. - abs(vUv.y - .5) * 2.; float along = smoothstep(0., .25, vUv.x) * mix(1., .25, smoothstep(.55, 1., vUv.x));
+        gl_FragColor = vec4(mix(vec3(1.), vec3(.35, .72, 1.), uPinch), edge * along * (.5 + uPinch * .45) * uAlpha); }`,
+    }));
+    ray.frustumCulled = false; ray.renderOrder = 13; group.add(ray);
+
+    const cursor = new THREE.Mesh(quad, new THREE.ShaderMaterial({
+      uniforms: { uAlpha, uPinch, uPress: { value: 0 }, uHold: { value: 0 }, uHot: { value: 0 }, uPing: { value: 0 } },
+      transparent: true, depthTest: false, depthWrite: false,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: /* glsl */`
+        varying vec2 vUv; uniform float uAlpha, uPinch, uPress, uHold, uHot, uPing;
+        float ring(float d, float r, float w) { return smoothstep(w + .025, w - .025, abs(d - r)); }
+        void main() {
+          vec2 p = (vUv - .5) * 2.; float d = length(p);
+          float r = mix(mix(.44, .52, uHot), .2, uPinch), w = mix(.045, .075, uPinch);
+          vec3 blue = vec3(.16, .52, 1.);
+          vec3 col = mix(vec3(1.), blue * 1.25, smoothstep(.45, 1., uPinch));
+          float a = ring(d, r, w);
+          a = max(a, smoothstep(r, r - .06, d) * mix(.10, .95, uPress));          // miolo preenche no clique
+          col = mix(col, vec3(1.), uPress * smoothstep(.16, .04, d));
+          float shade = smoothstep(r + .3, r, d) * .32;                           // sombra para ler sobre fundo claro
+          float ang = atan(p.x, p.y) / 6.28318 + .5; ang = fract(ang + .5);
+          float h = ring(d, .82, .06) * step(ang, uHold) * step(.001, uHold);
+          vec3 c = mix(vec3(0., .05, .12), col, a); float al = max(a, shade);
+          c = mix(c, vec3(.55, .82, 1.), h); al = max(al, h);
+          float wave = ring(d, mix(.95, .3, uPing), .05) * uPing;                 // onda que confirma o clique
+          c = mix(c, vec3(.6, .88, 1.), wave); al = max(al, wave);
+          gl_FragColor = vec4(c, al * uAlpha);
+        }`,
+    }));
+    cursor.frustumCulled = false; cursor.renderOrder = 14; group.add(cursor);
+
+    this.scene.add(group);
+    return { group, A, B, sp, sn, uAlpha, uPinch, tips, ray, rayPos, cursor };
+  }
+
+  resize(W, H, dpr, vFovDeg) {
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(W, H, false);
+    this.setFov(W / H, vFovDeg);
+  }
+  setFov(aspect, vFovDeg) {
+    this.camera.aspect = aspect; this.camera.fov = vFovDeg; this.camera.updateProjectionMatrix();
+  }
+
+  render(hands, view, pointerEnabled) {
+    const now = performance.now(), dt = Math.min(.05, (now - this.last) / 1000); this.last = now; this.uTime.value = (now / 1000) % 1000;
+    for (const h of hands) {
+      const c = h.cam, on = h.pinching && h.visible;
+      if (on && !this.was[h.side] && this.sparks) this.fx.burst((c[12] + c[24]) / 2, (c[13] + c[25]) / 2, (c[14] + c[26]) / 2, this.style.sparks, 20, .30, .0052, .5);
+      this.was[h.side] = on;
+    }
+    this.fx.uPx.value = view.f * this.renderer.getPixelRatio(); this.fx.update(dt);
+    const any = hands.some(h => h.alpha > .01) || this.fx.live > 0 || this.ring.visible;
+    if (any !== this.shown) { this.shown = any; this.canvas.style.visibility = any ? 'visible' : 'hidden'; }
+    if (!any) return;
+    if (!hands.length) for (const m of Object.values(this.models)) m.group.visible = false;
+    for (const h of hands) this.#pose(this.models[h.side], h, view, pointerEnabled);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Estica as placas de pele entre os ossos. Normais somadas por ponto, para a palma sair lisa e não facetada. */
+  #skin(m, c) {
+    const P = m.sp.array, N = m.sn.array, n = SKIN.length, sum = (this._sk ??= new Float32Array(FADE.length * 3)).fill(0);
+    for (let i = 0; i < n; i++) {
+      const [i0, i1, i2] = SKIN[i], a = i0 * 3, b = i1 * 3, d = i2 * 3, ax = c[b] - c[a], ay = c[b + 1] - c[a + 1], az = c[b + 2] - c[a + 2], bx = c[d] - c[a], by = c[d + 1] - c[a + 1], bz = c[d + 2] - c[a + 2]; let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      if (nx * c[a] + ny * c[a + 1] + nz * c[a + 2] > 0) { nx = -nx; ny = -ny; nz = -nz; }                       // sempre a face que olha para a câmera
+      for (const k of [a, b, d]) { sum[k] += nx; sum[k + 1] += ny; sum[k + 2] += nz; }
+    }
+    for (let i = 0; i < n; i++) for (let j = 0; j < 3; j++) {
+      const k = SKIN[i][j], o = k * 3, l = Math.hypot(sum[o], sum[o + 1], sum[o + 2]) || 1, r = GIRTH[k];
+      for (let x = 0; x < 3; x++) { const u = sum[o + x] / l, f = i * 18 + j * 3 + x; N[f] = u; N[f + 9] = -u; P[f] = c[o + x] + u * r; P[f + 9] = c[o + x] - u * r; }
+    }
+    m.sp.needsUpdate = m.sn.needsUpdate = true;
+  }
+
+  #pose(m, h, view, pointerEnabled) {
+    m.group.visible = h.alpha > .01;
+    if (!m.group.visible) return;
+    const c = this._c ??= new Float32Array(FADE.length * 3); c.set(h.cam); EXTRA.forEach(([a, b, k], i) => { for (let x = 0; x < 3; x++) c[63 + i * 3 + x] = c[a * 3 + x] + (c[b * 3 + x] - c[a * 3 + x]) * k; });
+    BONES.forEach(([a, b], i) => {
+      m.A.array.set(c.subarray(a * 3, a * 3 + 3), i * 3);
+      m.B.array.set(c.subarray(b * 3, b * 3 + 3), i * 3);
+    });
+    m.A.needsUpdate = m.B.needsUpdate = true; this.#skin(m, c);
+    m.uAlpha.value = h.alpha; m.uPinch.value += (h.strength - m.uPinch.value) * .45;
+
+    [4, 8].forEach((id, i) => {
+      const t = m.tips[i], s = .036 + h.strength * .026;
+      t.position.set(c[id * 3], c[id * 3 + 1], c[id * 3 + 2]); t.scale.setScalar(s);
+      t.material.uniforms.uA.value = (.5 + h.strength * .5) * h.alpha;
+    });
+
+    const show = pointerEnabled && h.pointing;
+    m.ray.visible = m.cursor.visible = show;
+    if (!show) return;
+    // Perto de um botão, a mira encosta nele: o que se vê é exatamente o que será clicado.
+    const want = h.snap && !h.pinching ? h.snap : null;
+    if (!h.pinching) { h.snapX += ((want ? want.x - h.cursor.x : 0) - h.snapX) * .4; h.snapY += ((want ? want.y - h.cursor.y : 0) - h.snapY) * .4; }
+    const D = h.hitDist, ex = (h.cursor.x + h.snapX - view.W / 2) / view.f * D, ey = -(h.cursor.y + h.snapY - view.H / 2) / view.f * D;
+    const sx = (c[12] + c[24]) / 2, sy = (c[13] + c[25]) / 2, sz = (c[14] + c[26]) / 2;
+
+    // Fita voltada para a câmera, com a mesma largura em pixels nas duas pontas.
+    const p1x = -sx / sz, p1y = -sy / sz, p2x = ex / D, p2y = ey / D;
+    let nx = -(p2y - p1y), ny = p2x - p1x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    const w1 = 1.5 / view.f * -sz, w2 = 1.1 / view.f * D, a = m.rayPos.array;
+    a.set([sx + nx * w1, sy + ny * w1, sz, sx - nx * w1, sy - ny * w1, sz, ex + nx * w2, ey + ny * w2, -D, ex - nx * w2, ey - ny * w2, -D]);
+    m.rayPos.needsUpdate = true;
+
+    m.cursor.position.set(ex, ey, -D);
+    m.cursor.scale.setScalar(46 / view.f * D);
+    const u = m.cursor.material.uniforms;
+    u.uPress.value += ((h.pinching ? 1 : 0) - u.uPress.value) * .5;
+    u.uHot.value += ((h.hot ? 1 : 0) - u.uHot.value) * .3;
+    u.uHold.value = Math.max(h.hold, h.palmProgress);
+    h.ping *= .88; if (h.ping < .02) h.ping = 0; u.uPing.value = h.ping;
+  }
+}
+
+export { HOLD_MENU_S };

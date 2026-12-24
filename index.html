@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Orbiva</title>
+  <meta name="description" content="Interface espacial no Safari do iPhone, com giroscópio, passthrough e rastreamento de mãos.">
+  <meta name="theme-color" content="#0a0d14">
+  <meta name="color-scheme" content="dark">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Orbiva">
+  <!-- O player do YouTube recusa a incorporação (erro 153) se a página não enviar o Referer. -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Cg fill='none' stroke='%2375b8ff' stroke-width='3'%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(-28 32 32)'/%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(62 32 32)' opacity='.5'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='8' fill='%23dff0ff'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://i.ytimg.com">
+  <link rel="stylesheet" href="css/horizon-theme.css">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/",
+      "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+    }
+  }
+  </script>
+</head>
+<body class="booting">
+
+  <!-- Camadas de renderização, do fundo para a frente -->
+  <video id="passthrough" autoplay playsinline muted disablepictureinpicture aria-hidden="true"></video>
+  <canvas id="world" aria-hidden="true"></canvas>
+  <div id="dim" aria-hidden="true"></div>
+  <div id="spatial"></div>
+  <canvas id="hands" aria-hidden="true"></canvas>
+
+  <!-- HUD em 2D: fica fixo na tela, fora do espaço 3D -->
+  <div id="hud" hidden>
+    <button id="home-btn" type="button" aria-label="Abrir ou ocultar o menu universal">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="10" width="24" height="12" rx="6"/></svg>
+    </button>
+    <div id="hint" role="status"></div>
+  </div>
+  <div id="arena-hud" hidden></div>
+  <div id="scan-hud" hidden></div>
+  <div id="safe" aria-hidden="true"></div>
+  <div id="sheets"></div>
+  <div id="tour" hidden></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+
+  <!-- Campo nativo do iPhone, usado para digitar e colar com o dedo -->
+  <form id="native-sheet" hidden autocomplete="off">
+    <div class="ns-card">
+      <label for="native-input" id="native-label">Digite</label>
+      <div class="ns-row">
+        <input id="native-input" type="text" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" class="btn ghost" id="native-paste">Colar</button>
+        <button type="submit" class="btn primary" id="native-ok">OK</button>
+      </div>
+    </div>
+  </form>
+
+  <!-- Tela de inicialização -->
+  <main id="boot">
+    <div class="boot-glow" aria-hidden="true"></div>
+    <section class="boot-card">
+      <div class="boot-orb" aria-hidden="true"><svg viewBox="0 0 120 120"><defs><radialGradient id="og" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#8fcaff"/><stop offset="1" stop-color="#3a5bff"/></radialGradient></defs><g class="o2"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(62 60 60)"/></g><g class="o1"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(-28 60 60)"/></g><circle class="core" cx="60" cy="60" r="17" fill="url(#og)"/><circle class="moon" cx="60" cy="60" r="5"/></svg></div>
+      <h1>Orbiva</h1>
+      <p class="boot-sub">Vire o iPhone de lado, segure à altura dos olhos e deixe uma das mãos livre atrás dele.</p>
+
+      <ul class="boot-steps" aria-label="Permissões necessárias">
+        <li id="step-gyro"><i data-boot-icon="gyro"></i><span><b>Movimento</b><small>Olhar ao redor em 360°</small></span><em></em></li>
+        <li id="step-camera"><i data-boot-icon="camera"></i><span><b>Câmera traseira</b><small>Passthrough e mãos</small></span><em></em></li>
+        <li id="step-audio"><i data-boot-icon="audio"></i><span><b>Som</b><small>Efeitos da interface</small></span><em></em></li>
+      </ul>
+
+      <div id="boot-warning" class="boot-warning" hidden></div>
+
+      <button id="enter-btn" class="btn primary big" type="button">Entrar no Orbiva</button>
+      <p class="boot-foot">A imagem da câmera é processada só neste aparelho. Olhe em volta antes de se mover.</p>
+    </section>
+  </main>
+
+  <!-- Script clássico: precisa avisar mesmo quando os módulos não carregam (file://) -->
+  <script>
+    (function () {
+      var box = document.getElementById('boot-warning');
+      var btn = document.getElementById('enter-btn');
+      function warn(title, html) {
+        box.hidden = false;
+        box.innerHTML = '<b>' + title + '</b><span>' + html + '</span>';
+      }
+      if (location.protocol === 'file:') {
+        warn('Abra por um servidor', 'O Safari não carrega módulos JavaScript nem libera a câmera a partir de um arquivo local. Hospede a pasta em um endereço <code>https://</code>.');
+        btn.disabled = true;
+      } else if (!window.isSecureContext) {
+        warn('Esta página está em http://', 'O iOS só libera câmera e giroscópio em endereços <code>https://</code> ou em <code>localhost</code>. Abra a versão segura deste site para usar mãos, passthrough e visão 360°.');
+        btn.textContent = 'Continuar sem câmera e sensores';
+      }
+      window.__bootWarn = warn;
+      window.addEventListener('error', function (e) {
+        if (!window.__horizonReady && e.target && e.target.tagName === 'SCRIPT') {
+          warn('Falha ao carregar', 'Um arquivo do sistema não carregou. Verifique a conexão e recarregue a página.');
+        }
+      }, true);
+    })();
+  </script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
