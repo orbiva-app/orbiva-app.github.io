@@ -2,7 +2,8 @@
  * hand-tracking.js
  *   OneEuroBank    filtro anti-tremor
  *   HandEngine     MediaPipe HandLandmarker (worker, com reserva na thread principal)
- *   HandState      uma mão: pinça com histerese, gestos, cursor estável
+ *   Glide          movimento contínuo entre detecções, com a mão se movendo como uma peça só
+ *   HandState      uma mão: pinça com histerese, gestos, cursor estável e ossos de tamanho fixo
  *   HandTracker    associa detecções às mãos e emite gestos entre as duas
  *   HandRenderer   mãos translúcidas, raio e cursor em WebGL
  *
@@ -26,6 +27,7 @@ const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
 /** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s) e velocidade de mão parada. */
 export const FLOW = { vel: 18, far: .16, gain: .8, spring: .044, still: .1 };
+const JUMP = 5;                    // mais rápido que isso (telas por segundo) não é a mesma mão andando: é uma mão nova
 const REAL_PALM_M = .095;          // punho até a base do dedo médio
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -178,6 +180,16 @@ class HandEngine {
     throw last;
   }
 
+  /** O app foi para segundo plano. O que estava a caminho não vale mais. */
+  sleep() { this.asleep = true; this.away = performance.now(); }
+  /** Voltou. O iOS pode ter derrubado a GPU enquanto isso, e aí o detector responde com pontos sem sentido: começa um novo. */
+  wake() {
+    if (!this.asleep) return; this.asleep = false; const now = performance.now(), gone = now - this.away;
+    this.since = now; this.lastSent = now; this.lastFrame = -1; this.errors = 0; this.stats.last = 0;
+    if (gone > 2500 && this.mode === 'worker') this.renew(); else if (this.mode === 'worker') { this.busy = false; this.flying = 0; }
+  }
+  renew() { this.renewed = performance.now(); return this.#swap(this.delegate || 'CPU', null); }
+
   stop() {
     this._gen++;
     this.worker?.terminate(); this.worker = null;
@@ -190,6 +202,7 @@ class HandEngine {
     s.ms += (ms - s.ms) * .1;
     if (s.last) s.hz += (1000 / Math.max(1, now - s.last) - s.hz) * .08;
     s.last = now;
+    if (this.asleep || time < (this.since || 0)) return;          // foto tirada antes de o app sair da tela
     this.onResult(result, time);
     if (this.mode === 'worker') this.#judge(ms);
   }
@@ -208,7 +221,7 @@ class HandEngine {
     const v = this.video;
     // Detector preso há 8 s na GPU: troca para a CPU sem esperar mais.
     if (this.flying && this.mode === 'worker' && this.delegate === 'GPU' && this.trial && now - this.lastSent > 8000) { this.busy = false; this.flying = 0; this.#swap('CPU', null, 'CPU'); return; }
-    if (this.mode === 'off' || this.busy || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastFrame) return;
+    if (this.asleep || this.mode === 'off' || this.busy || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastFrame) return;
     // Na thread principal, a detecção divide tempo com a interface: espaça conforme o custo dela.
     const gap = this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
     if (now - this.lastSent < gap) return;
@@ -252,6 +265,64 @@ function segGap(p, a, b, c, d, dims = 3) {
 }
 const dist2 = (a, i, b, j) => Math.hypot(a[i * 3] - b[j * 3], a[i * 3 + 1] - b[j * 3 + 1]);
 
+/* ---- esqueleto ---- */
+/** Ossos em ordem, do punho para as pontas: [de, até, tamanho em palmas de uma mão adulta média]. */
+const LIMBS = [[0, 1, .36], [1, 2, .42], [2, 3, .35], [3, 4, .29], [0, 5, .98], [5, 6, .42], [6, 7, .26], [7, 8, .23], [0, 9, 1], [9, 10, .46], [10, 11, .30], [11, 12, .25], [0, 13, .94], [13, 14, .42], [14, 15, .29], [15, 16, .24], [0, 17, .89], [17, 18, .33], [18, 19, .21], [19, 20, .20]];
+const BASE = [0, 5, 9, 13, 17];
+/** Palma e dedos. Os pontos de um grupo recebem o mesmo atraso e a mesma previsão: ponto nenhum corre na frente do vizinho. */
+const TEAMS = [[0, 1, 5, 9, 13, 17], [2, 3, 4], [6, 7, 8], [10, 11, 12], [14, 15, 16], [18, 19, 20]];
+
+/**
+ * Leva a mão de uma detecção à outra sem deformar. A leitura é separada em posição, tamanho e forma: a posição
+ * e o tamanho andam rápido e são previstos para a mão inteira; a forma (os dedos) muda devagar e quase não é prevista.
+ * Prever ponto por ponto, como antes, fazia cada um andar uma distância diferente e a mão esticava feito elástico.
+ */
+class Glide {
+  constructor() {
+    this.C = new Float64Array(3); this.vC = new Float64Array(3); this.rC = new Float64Array(3); this.sC = new Float64Array(3); this.wC = new Float64Array(3);
+    this.Q = new Float64Array(63); this.vQ = new Float64Array(63); this.rQ = new Float64Array(63); this.sQ = new Float64Array(63); this.wQ = new Float64Array(63);
+    this.speed = 0; this.team = TEAMS.map(() => 0); this.late = 0; this.lateT = TEAMS.map(() => 0);
+  }
+  /** Separa os 21 pontos em centro, tamanho (logaritmo) e forma. */
+  #split(p, C, Q) {
+    let x = 0, y = 0, z = 0, r = 0; for (const i of BASE) { x += p[i * 3]; y += p[i * 3 + 1]; z += p[i * 3 + 2]; } x /= 5; y /= 5; z /= 5;
+    for (const i of BASE) r += (p[i * 3] - x) ** 2 + (p[i * 3 + 1] - y) ** 2 + (p[i * 3 + 2] - z) ** 2;
+    const S = Math.max(.006, Math.sqrt(r / 5)); C[0] = x; C[1] = y; C[2] = Math.log(S);
+    for (let i = 0; i < 63; i += 3) { Q[i] = (p[i] - x) / S; Q[i + 1] = (p[i + 1] - y) / S; Q[i + 2] = p[i + 2] / S; }
+  }
+  /** Onde a palma deve estar agora, para comparar com a próxima leitura. */
+  guess(gap) { const k = Math.min(gap, .2); return [this.C[0] + this.vC[0] * k, this.C[1] + this.vC[1] * k]; }
+  reset(p) {
+    this.#split(p, this.rC, this.rQ); this.C.set(this.rC); this.sC.set(this.rC); this.Q.set(this.rQ); this.sQ.set(this.rQ);
+    for (const a of [this.vC, this.wC, this.vQ, this.wQ]) a.fill(0); this.speed = this.late = 0; this.team.fill(0); this.lateT.fill(0);
+  }
+  feed(p, step) {
+    const c = this._c ??= new Float64Array(3), q = this._q ??= new Float64Array(63), k = 1 - Math.exp(-step * FLOW.vel); this.#split(p, c, q); const S = Math.exp(c[2]);
+    const pass = speed => { const r = TAU * (1.4 + 45 * speed) * step; return r / (r + 1); }, lag = speed => Math.min(.05, 1 / (TAU * (1.4 + 45 * speed)));
+    for (let i = 0; i < 3; i++) { this.vC[i] += ((c[i] - this.rC[i]) / step - this.vC[i]) * k; this.rC[i] = c[i]; }
+    this.speed = Math.hypot(this.vC[0], this.vC[1], this.vC[2] * S); const a = pass(this.speed); this.late = lag(this.speed);
+    for (let i = 0; i < 3; i++) this.C[i] += (c[i] - this.C[i]) * a;
+    TEAMS.forEach((T, n) => {
+      let sum = 0; for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) { this.vQ[x] += ((q[x] - this.rQ[x]) / step - this.vQ[x]) * k; this.rQ[x] = q[x]; if (x % 3 < 2) sum += this.vQ[x] ** 2; }
+      const v = this.team[n] = Math.sqrt(sum / T.length) * S, b = pass(v); this.lateT[n] = lag(v); for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) this.Q[x] += (q[x] - this.Q[x]) * b;
+    });
+  }
+  /** Um quadro da tela: segue o alvo previsto com uma mola sem oscilação e remonta os pontos em out. */
+  step(dt, lead, out) {
+    const w = 2 / FLOW.spring, x = w * dt, ease = 1 / (1 + x + .48 * x * x + .235 * x * x * x), sure = v => v * v / (v * v + FLOW.still * FLOW.still);
+    const go = (s, v, i, goal) => { const off = s[i] - goal, tmp = (v[i] + w * off) * dt; v[i] = (v[i] - w * tmp) * ease; s[i] = goal + (off + tmp) * ease; };
+    const kc = sure(this.speed) * (lead + this.late); for (let i = 0; i < 3; i++) go(this.sC, this.wC, i, this.C[i] + clamp(this.vC[i] * kc, -.3, .3));
+    TEAMS.forEach((T, n) => { const kq = sure(this.team[n]) * (Math.min(lead, .07) * .6 + this.lateT[n]); for (const j of T) for (let i = j * 3; i < j * 3 + 3; i++) go(this.sQ, this.wQ, i, this.Q[i] + clamp(this.vQ[i] * kq, -.45, .45)); });
+    const S = Math.exp(this.sC[2]); for (let i = 0; i < 63; i += 3) { out[i] = this.sC[0] + this.sQ[i] * S; out[i + 1] = this.sC[1] + this.sQ[i + 1] * S; out[i + 2] = this.sQ[i + 2] * S; }
+  }
+}
+
+/** Uma leitura com cara de mão? Com a mão cortada pela borda, ou a GPU em mau estado, o detector devolve pontos espalhados. */
+function plausible(p) {
+  const palm = Math.max(dist3(p, 0, 9), 1.45 * dist3(p, 5, 17), .75 * dist3(p, 0, 17)); if (!(palm > .012 && palm < 1.2)) return false;
+  let odd = 0; for (const [a, b, k] of LIMBS) { const d = dist2(p, a, p, b) / palm; if (!(d < k * 1.75 + .12)) odd++; } return odd < 2;
+}
+
 export class HandState {
   constructor(side) {
     this.side = side;
@@ -260,8 +331,11 @@ export class HandState {
     this.pts = new Float32Array(63);      // filtrado, em unidades da tela (maior lado = 1)
     this.world = new Float32Array(63);    // filtrado, em metros
     this.shown = new Float32Array(63);    // o que se desenha: contínuo a cada quadro da tela, mesmo entre detecções
-    this.vel = new Float32Array(63); this.prev = new Float32Array(63); this.flow = new Float32Array(63);      // velocidade medida, leitura anterior e velocidade do desenho
+    this.glide = new Glide();             // quem leva a mão de uma detecção à outra
+    this.size = LIMBS.map(l => l[2]);     // tamanho de cada osso desta pessoa, em palmas, aprendido aos poucos
+    this.tilt = new Float32Array(21);     // para onde cada osso aponta em profundidade, de -1 a 1
     this.cam = new Float32Array(63);      // no espaço da câmera, em metros
+    this.root = .45; this.fresh = true; this.out = 0; this.first = null;
     this.fImage = new OneEuroBank(63, 1.4, 45);
     this.fWorld = new OneEuroBank(63, 1.6, 11);
     this.fCursor = new OneEuroBank(2, 1.0, 14);
@@ -286,24 +360,32 @@ export class HandState {
     let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of lm) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
     const bx = lm[0].x + (lm[0].x - lm[9].x) * 1.6, by = lm[0].y + (lm[0].y - lm[9].y) * 1.6;
     this.area = [Math.min(x0, bx) - .03, Math.min(y0, by) - .04, Math.max(x1, bx) + .03, Math.max(y1, by) + .04];
-    const appeared = !this.visible;
+    const appeared = !this.visible; this.out = lm.reduce((n, q) => n + (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1), 0);
     for (let i = 0; i < 21; i++) {
       map(lm[i], this.imageIn, i * 3);
       const w = wl?.[i] ?? lm[i];
       this.worldIn[i * 3] = w.x; this.worldIn[i * 3 + 1] = w.y; this.worldIn[i * 3 + 2] = w.z;
     }
     if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; }
+    const G = this.glide, gap = (t - this.lastSeen) / 1000; let fresh = appeared || this.fresh;
+    if (!fresh) {                         // sumiu num canto e voltou em outro antes de dar por perdida: surge no lugar novo, sem atravessar a tela
+      const [gx, gy] = G.guess(gap); let x = 0, y = 0; for (const i of BASE) { x += this.imageIn[i * 3] / 5; y += this.imageIn[i * 3 + 1] / 5; }
+      const far = Math.hypot(x - gx, y - gy); fresh = far > Math.max(this.palm * 1.4, JUMP * Math.min(gap, .16)); if (fresh) { this.fImage.reset(); this.fWorld.reset(); }
+    }
     this.fImage.filter(this.imageIn, t / 1000, this.pts);
     this.fWorld.filter(this.worldIn, t / 1000, this.world);
-    if (appeared) { this.shown.set(this.pts); this.vel.fill(0); this.flow.fill(0); this.offset.x = this.offset.y = 0; }
-    else {
-      const step = clamp((t - this.lastSeen) / 1000, .008, .2), k = 1 - Math.exp(-step * FLOW.vel);
-      for (let i = 0; i < 63; i++) this.vel[i] += ((this.imageIn[i] - this.prev[i]) / step - this.vel[i]) * k;
-    }
-    this.prev.set(this.imageIn);
+    if (fresh) { G.reset(this.imageIn); this.shown.set(this.imageIn); this.fresh = this.settle = true; if (appeared) this.offset.x = this.offset.y = 0; }
+    else G.feed(this.imageIn, clamp(gap, .008, .2));
+    this.fresh = false; this.#learn();
     this.visible = true; this.lastSeen = t;
     this.#gestures(t);
     if (appeared) this.events.push('appear');
+  }
+
+  /** Aprende o tamanho dos ossos desta pessoa. O modelo 3D já é estável; a média tira o resto do ruído. */
+  #learn() {
+    const w = this.worldIn, palm = Math.max(dist3(w, 0, 9), .02), n = this.lessons = Math.min(60, (this.lessons || 0) + 1), k = Math.max(.02, 1 / (n + 6));
+    LIMBS.forEach(([a, b, L], i) => { this.size[i] += (clamp(dist3(w, a, b) / palm, L * .8, L * 1.25) - this.size[i]) * k; });
   }
 
   #gestures(t) {
@@ -402,28 +484,19 @@ export class HandState {
   /** A cada quadro desenhado. */
   update(dt, now, view, grace = LOST_GRACE_MS) {
     if (this.visible && now - this.lastSeen > (this.pinching ? grace * 1.6 : grace)) this.lose();
-    this.alpha += ((this.visible ? 1 : 0) - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
+    const seen = this.visible ? clamp(1.5 - this.out / 9, 0, 1) : 0;                    // quase toda fora da imagem: vai apagando
+    this.alpha += (seen - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
     if (!this.visible) { if (this.alpha < .01) this.alpha = 0; return; }
 
     // A detecção chega atrasada e em saltos. Leva cada ponto até onde ele já deve estar agora, pela velocidade,
     // e segue esse alvo com uma mola sem oscilação: o movimento sai contínuo e colado na mão de verdade.
-    const s = this.shown, v = this.flow, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring;
-    const w = 2 / FLOW.spring, x = w * dt, ease = 1 / (1 + x + .48 * x * x + .235 * x * x * x);
-    for (let i = 0; i < 63; i++) {
-      // Parada, a mão não é prevista (seria só ruído); em movimento, desconta também o atraso do filtro.
-      const u = this.vel[i], sure = u * u / (u * u + FLOW.still * FLOW.still), late = Math.min(.05, 1 / (TAU * (this.fImage.minCutoff + this.fImage.beta * Math.abs(this.fImage.dx[i]))));
-      const goal = this.pts[i] + u * sure * (lead + late), off = s[i] - goal, tmp = (v[i] + w * off) * dt; v[i] = (v[i] - w * tmp) * ease; s[i] = goal + (off + tmp) * ease;
-    }
+    const s = this.shown, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring;
+    this.glide.step(dt, lead, s);
 
     // Profundidade pela perspectiva: palma maior na imagem = mão mais perto.
     const d = clamp(REAL_PALM_M * view.f / (this.palm * U), .16, .95);
-    this.depth += (d - this.depth) * (1 - Math.exp(-dt * 12));
-    for (let i = 0; i < 21; i++) {
-      const z = Math.max(.08, this.depth * (1 + s[i * 3 + 2] * U / view.f));
-      this.cam[i * 3] = (s[i * 3] * U - view.W / 2) / view.f * z;
-      this.cam[i * 3 + 1] = -(s[i * 3 + 1] * U - view.H / 2) / view.f * z;
-      this.cam[i * 3 + 2] = -z;
-    }
+    this.depth = this.settle ? d : this.depth + (d - this.depth) * (1 - Math.exp(-dt * 12));
+    this.#bones(dt, view, U); this.settle = false;
 
     // Mira: base estável (juntas do indicador e do polegar) projetada na direção da mão.
     const vx = (s[15] + s[27]) / 2 - s[0], vy = (s[16] + s[28]) / 2 - s[1];
@@ -468,6 +541,25 @@ export class HandState {
     }
   }
 
+  /**
+   * Monta a mão no espaço da câmera como um esqueleto: cada osso tem tamanho fixo e só gira.
+   * A ponta de cada osso fica na linha de visada do ponto detectado, na profundidade em que o tamanho dá certo.
+   * Se a detecção pede um osso maior do que ele é, ele aponta para lá, mas não estica.
+   */
+  #bones(dt, view, U) {
+    const s = this.shown, P = this.cam, f = view.f, X = i => (s[i * 3] * U - view.W / 2) / f, Y = i => -(s[i * 3 + 1] * U - view.H / 2) / f, size = this.size;
+    // O lado mais comprido da palma na imagem é o menos inclinado: é ele que diz a distância.
+    let big = 1e-4, mz = 0; for (const [a, b, L] of [[0, 5, size[4]], [0, 9, size[8]], [0, 13, size[12]], [0, 17, size[16]], [5, 17, .60]]) big = Math.max(big, Math.hypot(X(a) - X(b), Y(a) - Y(b)) / L);
+    for (const i of BASE) mz += s[i * 3 + 2] / 5; const r = clamp(REAL_PALM_M / big, .14, 1.1); this.root = this.settle ? r : this.root + (r - this.root) * (1 - Math.exp(-dt * 16));
+    const Z = i => this.root * (1 + clamp((s[i * 3 + 2] - mz) * U / f, -.45, .6)), z0 = Z(0), k = this.settle ? 1 : 1 - Math.exp(-dt * 18); P[0] = X(0) * z0; P[1] = Y(0) * z0; P[2] = -z0;
+    for (let n = 0; n < LIMBS.length; n++) {
+      const [a, b] = LIMBS[n], L = size[n] * REAL_PALM_M, o = a * 3, q = b * 3, u = X(b), v = Y(b), A = u * u + v * v + 1, B = u * P[o] + v * P[o + 1] - P[o + 2], C = P[o] ** 2 + P[o + 1] ** 2 + P[o + 2] ** 2, mid = B / A, near = Math.sqrt(Math.max(0, C - B * B / A));
+      this.tilt[b] += (clamp((Z(b) - mid) / (L * .4), -1, 1) - this.tilt[b]) * k;
+      const z = Math.max(.07, mid + this.tilt[b] * Math.sqrt(Math.max(0, L * L - near * near) / A)); P[q] = u * z; P[q + 1] = v * z; P[q + 2] = -z;
+      const dx = P[q] - P[o], dy = P[q + 1] - P[o + 1], dz = P[q + 2] - P[o + 2], l = Math.hypot(dx, dy, dz); if (l > L * 1.03) { const g = L * 1.03 / l; P[q] = P[o] + dx * g; P[q + 1] = P[o + 1] + dy * g; P[q + 2] = P[o + 2] + dz * g; }
+    }
+  }
+
   get palmProgress() { return this.palmLatched ? 0 : clamp((this.palmTime - .15) / (PALM_MENU_S - .15), 0, 1); }
 }
 
@@ -490,6 +582,10 @@ export class HandTracker {
   start(opts) { return this.engine.start(opts); }
   /** Trava temporária (cinema): a câmera segue ligada, mas nenhuma mão é procurada. */
   setLocked(on) { this.locked = on; if (on) for (const h of this.hands) { if (h.visible) h.lose(); h.events.length = 0; } }
+  /** O app saiu da tela ou voltou: as mãos recomeçam do zero, nunca de onde estavam. */
+  sleep() { this.engine.sleep(); this.forget(); }
+  wake() { this.forget(); this.engine.wake(); }
+  forget() { for (const h of this.hands) { if (h.visible) h.lose(); h.alpha = 0; h.fresh = true; h.first = null; } this._tap.inside = false; }
   setEnabled(on) { this.enabled = on; if (!on) for (const h of this.hands) if (h.visible) h.lose(); }
 
   /** Aceita um resultado no formato do HandLandmarker. */
@@ -528,6 +624,13 @@ export class HandTracker {
       else pairs = straight <= swapped ? [[a, this.left], [b, this.right]] : [[a, this.right], [b, this.left]];
     }
     for (const [d, h] of pairs) {
+      const P = this._p ??= new Float32Array(63); d.lm.forEach((q, i) => map(q, P, i * 3));
+      if (!plausible(P)) { this.odd = (this.odd || 0) + 1; if (this.odd > 24 && this.engine.mode === 'worker' && performance.now() - (this.engine.renewed || -1e9) > 20000) { this.odd = 0; this.engine.renew(); } continue; }
+      this.odd = 0;
+      if (!h.visible) {                   // na entrada, a primeira leitura costuma vir torta: só vale quando a segunda confirma
+        const was = h.first, palm = Math.max(dist2(P, 0, P, 9), dist2(P, 5, P, 17), .03), gap = was ? t - was.t : 1e9; h.first = { x: d.x, y: d.y, palm, t }; const slow = this.engine.stats.hz > .5 ? 2600 / this.engine.stats.hz : 260;
+        if (gap > Math.max(260, slow) || Math.hypot(d.x - was.x, d.y - was.y) > Math.max(was.palm * 1.3, JUMP * gap / 1000) || palm / was.palm > 1.7 || was.palm / palm > 1.7 || d.lm.filter(q => q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1).length > 9) continue;
+      } else if (d.lm.filter(q => q.x < -.02 || q.x > 1.02 || q.y < -.02 || q.y > 1.02).length > 13) continue;      // só um pedaço à vista: melhor apagar do que inventar
       h.mismatch = d.label === h.side ? 0 : h.mismatch + 1;
       h.observe(d.lm, d.wl, map, t);
       this.everSeen = true;
@@ -559,6 +662,7 @@ export class HandTracker {
     if (this.enabled && !this.locked) this.engine.pump(now);
     // Em aparelhos lentos, a tolerância acompanha o intervalo entre detecções para a mão não piscar.
     const hz = this.engine.stats.hz, grace = hz > .5 ? clamp(2600 / hz, LOST_GRACE_MS, 1200) : LOST_GRACE_MS;
+    const { W, H } = this.view; if (W !== this._W || H !== this._H) { this._W = W; this._H = H; for (const h of this.hands) h.fresh = true; }      // girou o aparelho ou a barra do Safari sumiu: as medidas antigas não valem
     for (const h of this.hands) h.update(dt, now, this.view, grace);
   }
 }

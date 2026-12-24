@@ -10,6 +10,7 @@ import { StageObject } from './stage.js';
 import { HOLD_MENU_S } from './hand-tracking.js';
 import { wrapPi } from './gyroscope.js';
 import { TAPPABLE, pickAt } from './aim.js';
+import { art } from './app-icons.js';
 
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
@@ -102,9 +103,11 @@ const FILLED = {
   pause: '<rect x="6" y="4.200" width="4.400" height="15.600" rx="1.500"/><rect x="13.600" y="4.200" width="4.400" height="15.600" rx="1.500"/>',
   heartOn: '<path d="M12 20.600S3.400 15.500 3.400 9.500A4.900 4.900 0 0112 6.500a4.900 4.900 0 018.600 3C20.600 15.500 12 20.600 12 20.600z"/>',
 };
+/** Ícones de dois tons: a primeira forma ganha um preenchimento leve. Só os que têm corpo fechado. */
+const DUO = new Set('gyro camera audio mute home flame shorts star search gear heart curve cinema battery gun globe cube pen widgets vr eye trash lock fill mini mic apps hoop paw photo note world moon fruit ghost glove bowling dart golf drum piano clay planet fish ruler store palette tree keyboard clipboard key phone shift backspace warn sun calendar clock cpu user comment hand recenter'.split(' '));
 export const icon = name => FILLED[name]
   ? `<svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true">${FILLED[name]}</svg>`
-  : `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  : `<svg class="ic${DUO.has(name) ? ' duo' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
 /* ------------------------------------------------------------------ componentes */
 
@@ -379,7 +382,7 @@ export class WindowManager {
   born(win) {
     const o = this.sys.takeOrigin?.(); if (!o) return null;
     win.home = { yaw: wrapPi(o.yaw - this.baseYaw), pitch: o.pitch - this.basePitch, dist: o.dist, px: o.px };
-    const splash = h('div', { class: `win-splash ${o.color}`, html: icon(o.icon), 'aria-hidden': 'true' }); win.el.append(splash); setTimeout(() => splash.remove(), 620);
+    const splash = h('div', { class: `win-splash ${o.color}`, html: art(o), 'aria-hidden': 'true' }); win.el.append(splash); setTimeout(() => splash.remove(), 620);
     return this.homeOf(win);
   }
   homeOf(win) {
@@ -603,7 +606,7 @@ export class InteractionManager {
     if (drag?.__drag) { if (drag.__drag.start(p) !== false) p.drag = drag.__drag; return; }
     if (!el) {
       this.sys.rayFrom(p.x, p.y, p.ray);
-      p.world = !!this.sys.worldApp?.down(p);
+      p.world = this.sys.worldApp ? !!this.sys.worldApp.down(p) : !!this.sys.env?.touch?.(p);
       if (p.world) return;
     }
     p.tap = tap; p.repeat = tap?.dataset.repeat != null;
@@ -758,6 +761,7 @@ export class InteractionManager {
       if (p.world) { sys.worldApp?.up?.(p); return; }
       const now = performance.now();
       if (now - p.t0 < 260 && Math.hypot(p.x - p.sx, p.y - p.sy) < 10 && !sys.state.game) {
+        if (!sys.worldApp && sys.env?.touch?.(p)) { lastTap = 0; return; }              // um objeto do mundo
         if (now - lastTap < 380) { lastTap = 0; sys.toggleMode(); } else lastTap = now;
       }
     };

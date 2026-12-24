@@ -1,5 +1,6 @@
 /** store.js: a Loja. Página por app, categorias, busca, instalar e remover. Instalar baixa o código do app de verdade. */
 import { h, icon, iconButton } from './window-manager.js';
+import { art, figure, backdrop } from './app-icons.js';
 import { textField } from './virtual-keyboard.js';
 import { CATALOG, GROUPS } from './catalog.js';
 
@@ -43,7 +44,7 @@ export class Store {
   }
   remove(a) { this.sys.apps.setInstalled(a.id, false); this.sys.sound.play('back'); this.sys.toast(`${a.title} removido`, 'Seus recordes e criações ficam guardados.', 'trash'); this.#paint(); }
 
-  #icon(a, cls = '') { return h('span', { class: `app-ic ${a.color} ${cls}`, data: { fill: a.id }, html: icon(a.icon) }); }
+  #icon(a, cls = '') { return h('span', { class: `app-ic ${a.color} ${cls}`, data: { fill: a.id }, html: art(a) }); }
   #row(a, i = 0) { return h('div', { class: 'st-row', data: { tap: '' }, style: { '--i': Math.min(i, 9) }, role: 'button', tabindex: '0', 'aria-label': a.title, on: { click: () => { this.page = a.id; this.sys.sound.play('open'); this.#paint(); } } }, this.#icon(a), h('div', {}, h('b', { text: a.title }), h('small', { text: a.note })), this.#button(a)); }
 
   #paint() {
@@ -56,7 +57,7 @@ export class Store {
     const day = Math.floor(Date.now() / 864e5), fresh = this.apps.filter(a => a.fresh), star = fresh[day % fresh.length];
     body.replaceChildren(this.#hero(star), h('h3', { text: 'Novidades' }), list(fresh.filter(a => a !== star)), h('h3', { text: 'Mais apps' }), list(this.apps.filter(a => !a.fresh)));
   }
-  #art(a) { return h('div', { class: `st-art ${a.color}`, 'aria-hidden': 'true' }, Array.from({ length: 7 }, (_, i) => h('i', { style: { '--n': i }, html: icon(a.icon) })), h('b', { html: icon(a.icon) })); }
+  #art(a) { return h('div', { class: `st-art ${a.color}`, 'aria-hidden': 'true', style: { 'background-image': backdrop(a) } }, Array.from({ length: 4 }, (_, i) => h('i', { style: { '--n': i }, html: figure(a) })), h('b', { html: figure(a) })); }
   #hero(a) { return h('div', { class: 'st-hero', data: { tap: '' }, role: 'button', tabindex: '0', 'aria-label': `App do dia: ${a.title}`, on: { click: () => { this.page = a.id; this.sys.sound.play('open'); this.#paint(); } } }, this.#art(a), h('div', { class: 'st-cap' }, this.#icon(a), h('div', {}, h('small', { text: 'App do dia' }), h('b', { text: a.title }), h('span', { text: a.note })), this.#button(a))); }
   #page(a) {
     const { sys } = this, on = sys.apps.has(a.id);

@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, slider, toggle, segmented, makeDrag } from './window-manager.js';
+import { art } from './app-icons.js';
 import { textField, readClipboard } from './virtual-keyboard.js';
 import { CATALOG, GROUPS, STARTERS } from './catalog.js';
 import { RoomScan } from './scan.js';
@@ -346,7 +347,7 @@ class Questub {
     };
     const saveBtn = h('button', { class: 'btn primary', text: 'Salvar e Entrar', on: { click: save } });
     const card = h('div', { class: 'sheet-card', role: 'dialog', 'aria-labelledby': 'qt-setup-t' },
-      h('header', {}, h('span', { class: 'app-ic g-red', html: icon('play') }), h('h2', { id: 'qt-setup-t', text: 'Conectar o Questub ao YouTube' }), iconButton('close', 'Fechar', close)),
+      h('header', {}, h('span', { class: 'app-ic g-red', html: art('questub') }), h('h2', { id: 'qt-setup-t', text: 'Conectar o Questub ao YouTube' }), iconButton('close', 'Fechar', close)),
       h('p', { text: 'Cole sua chave da YouTube Data API v3. Ela fica salva só neste navegador e é enviada apenas ao Google.' }),
       h('label', { for: 'qt-key', text: 'Chave da API' }), input,
       h('div', { class: 'sheet-row qt-key-row' }, h('button', { class: 'btn', html: icon('clipboard'), on: { click: paste } }, 'Colar da Área de Transferência'), saveBtn),
@@ -925,10 +926,10 @@ class Questub {
 
 const WIKI = 'https://pt.wikipedia.org';
 const SITES = [
-  ['Wikipédia', 'search', 'g-slate', 'wiki:'], ['Mapa', 'globe', 'g-teal', 'https://www.openstreetmap.org/export/embed.html?bbox=-46.75%2C-23.62%2C-46.55%2C-23.49'],
-  ['Vento ao vivo', 'reload', 'g-blue', 'https://earth.nullschool.net'], ['Planetário', 'star', 'g-violet', 'https://stellarium-web.org'],
-  ['Quadro branco', 'pen', 'g-pink', 'https://excalidraw.com'], ['Internet Archive', 'history', 'g-orange', 'https://archive.org'],
-  ['g1', 'comment', 'g-red', 'https://g1.globo.com'], ['three.js', 'cube', 'g-slate', 'https://threejs.org/examples/webgl_animation_keyframes.html'],
+  ['Wikipédia', 's-wiki', 'g-slate', 'wiki:'], ['Mapa', 's-map', 'g-teal', 'https://www.openstreetmap.org/export/embed.html?bbox=-46.75%2C-23.62%2C-46.55%2C-23.49'],
+  ['Vento ao vivo', 's-wind', 'g-blue', 'https://earth.nullschool.net'], ['Planetário', 's-sky', 'g-violet', 'https://stellarium-web.org'],
+  ['Quadro branco', 's-board', 'g-pink', 'https://excalidraw.com'], ['Internet Archive', 's-archive', 'g-orange', 'https://archive.org'],
+  ['g1', 's-news', 'g-red', 'https://g1.globo.com'], ['three.js', 's-three', 'g-slate', 'https://threejs.org/examples/webgl_animation_keyframes.html'],
 ];
 
 class Browser {
@@ -964,7 +965,7 @@ class Browser {
     this.url.set(u === 'home' ? '' : u.replace(/^(busca|wiki):/, ''), false);
     this.body.replaceChildren(page);
     if (u === 'home' || u === 'wiki:') {
-      page.append(h('div', { class: 'br-tiles' }, SITES.map(([t, ic, c, url]) => h('button', { class: 'br-tile', on: { click: () => (url === 'wiki:' ? this.go('wiki:Wikipédia') : this.go(url)) } }, h('span', { class: 'app-ic ' + c, html: icon(ic) }), t))),
+      page.append(h('div', { class: 'br-tiles' }, SITES.map(([t, ic, c, url]) => h('button', { class: 'br-tile', on: { click: () => (url === 'wiki:' ? this.go('wiki:Wikipédia') : this.go(url)) } }, h('span', { class: 'app-ic ' + c, html: art(ic) }), t))),
         h('p', { class: 'empty', style: { padding: '0 20px' }, text: 'Digite um assunto para ler na Wikipédia ou um endereço para abrir o site. Sites que bloqueiam janelas abrem pelo botão do Safari.' }));
       return;
     }
@@ -1464,7 +1465,7 @@ class Arena {
     const mode = segmented([['mr', 'Na sua sala'], ['vr', 'Sala virtual']], sys.state.mode, v => { if (sys.setMode(v) === false) mode.setValue(sys.state.mode); });
     const tip = (t, b) => h('div', {}, h('b', { text: t }), b);
     this.#sheet(h('div', { class: 'sheet-card arena-card', role: 'dialog', 'aria-label': 'Cyber Arena' },
-      h('header', {}, h('span', { class: 'app-ic g-violet', html: icon('gun') }), h('h2', { text: 'Cyber Arena' }), this.best ? h('span', { class: 'arena-best', text: `Recorde ${this.best.toLocaleString('pt-BR')}` }) : null, iconButton('close', 'Sair', () => this.exit())),
+      h('header', {}, h('span', { class: 'app-ic g-violet', html: art('arena') }), h('h2', { text: 'Cyber Arena' }), this.best ? h('span', { class: 'arena-best', text: `Recorde ${this.best.toLocaleString('pt-BR')}` }) : null, iconButton('close', 'Sair', () => this.exit())),
       h('div', { class: 'arena-tips' }, tip('Atirar', 'Pince rápido ou faça arminha e abaixe o polegar. Segure para rajada.'), tip('Recarregar', 'Incline a mão para baixo ou encoste a outra mão na arma.'), tip('Na sua sala', this.sys.space.room || this.sys.space.stored ? 'Eles saem das suas paredes. Ande, desvie e use os móveis como escudo.' : 'Ande e desvie dos tiros. Com a sala escaneada, eles saem das paredes.')),
       h('div', { class: 'arena-opts' }, mode, segmented(Object.entries(LEVELS).map(([k, v]) => [k, v.label]), this.level, v => { this.level = v; store.set('arena.level', v); })),
       h('button', { class: 'btn primary big', text: 'Jogar', on: { click: () => this.start() } })));
@@ -1969,7 +1970,7 @@ class Library {
   open() {
     const { sys } = this;
     if (sys.wm.get('library')) return sys.wm.open({ id: 'library' });
-    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: icon(a.icon) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice', 'store', 'themes'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
+    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: art(a) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice', 'store', 'themes'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
     sys.wm.open({
       id: 'library', title: 'Todos os apps', size: p => (p ? { w: 580, h: 820 } : { w: 900, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Todos os apps' }), h('button', { class: 'pill', html: icon('store'), on: { click: () => sys.launch('store') } }, 'Loja')),

@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, segmented } from './window-manager.js';
+import { art } from './app-icons.js';
 import { store, openSheet, Particles, rand } from './apps.js';
 
 const { clamp } = THREE.MathUtils;
@@ -30,7 +31,7 @@ export class Game {
   menu() {
     const { sys } = this, mode = segmented([['mr', 'Na sua sala'], ['vr', 'Sala virtual']], sys.state.mode, v => { if (sys.setMode(v) === false) mode.setValue(sys.state.mode); });
     this.dialog(this.title,
-      h('header', {}, h('span', { class: `app-ic ${this.color}`, html: icon(this.ic) }), h('h2', { text: this.title }), this.best ? h('span', { class: 'arena-best', text: `Recorde ${this.best.toLocaleString('pt-BR')}` }) : null, iconButton('close', 'Sair', () => this.exit())),
+      h('header', {}, h('span', { class: `app-ic ${this.color}`, html: art({ id: this.id, icon: this.ic }) }), h('h2', { text: this.title }), this.best ? h('span', { class: 'arena-best', text: `Recorde ${this.best.toLocaleString('pt-BR')}` }) : null, iconButton('close', 'Sair', () => this.exit())),
       h('div', { class: 'arena-tips' }, this.tips.map(([t, b]) => h('div', {}, h('b', { text: t }), b))),
       h('div', { class: 'arena-opts' }, mode, ...this.options()),
       h('button', { class: 'btn primary big', text: this.verb || 'Jogar', on: { click: () => this.start() } }));

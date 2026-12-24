@@ -13,6 +13,9 @@ import { SoundFX } from './sound-fx.js';
 import { GyroscopeController, wrapPi } from './gyroscope.js';
 import { HandTracker, HandRenderer } from './hand-tracking.js';
 import { WindowManager, InteractionManager, SpatialPanel, PX, h, icon } from './window-manager.js';
+import { art } from './app-icons.js';
+import { Gate } from './gate.js';
+import { Install } from './install.js';
 import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
 import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
@@ -280,7 +283,7 @@ class Dock {
     this.el = h('nav', { class: 'dock', 'aria-label': 'Menu universal' },
       h('div', { class: 'dock-seg l' }, status),
       center,
-      h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: icon('mic') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: icon('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
+      h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: art('voice') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: art('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
     this.panel = new SpatialPanel(sys, this.el, { tilt: .16, lambda: 13 });
     this.#battery(); this.tick();
     setInterval(() => this.tick(), 5000);
@@ -291,7 +294,7 @@ class Dock {
   fill() {
     const { sys } = this, extra = ['voice'].reduce((o, k) => (this.icons[k] ? { ...o, [k]: this.icons[k] } : o), {}); this.icons = extra;
     this.center.replaceChildren(...sys.apps.dock().map((a, i) => {
-      const b = h('button', { class: `app-ic ${a.color}`, style: { '--i': i }, html: icon(a.icon), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
+      const b = h('button', { class: `app-ic ${a.color}`, style: { '--i': i }, html: art(a), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
       b.append(h('span', { class: 'tip', text: a.title })); return this.icons[a.id] = b;
     }));
   }
@@ -320,7 +323,7 @@ class Dock {
     if (!this.icons.mode) return;
     for (const [id, el] of Object.entries(this.icons)) el.classList.toggle('running', !!this.sys.wm.get(id) || (id === 'library' && this.sys.wm.list.some(w => !this.icons[w.id])));
     const mr = this.sys.state.mode === 'mr', m = this.icons.mode;
-    m.innerHTML = icon(mr ? 'vr' : 'eye'); m.append(h('span', { class: 'tip', text: mr ? 'Sala virtual' : 'Passthrough' }));
+    m.innerHTML = art(mr ? 'vr' : 'eye'); m.append(h('span', { class: 'tip', text: mr ? 'Sala virtual' : 'Passthrough' }));
     m.setAttribute('aria-label', mr ? 'Ir para a sala virtual' : 'Ativar passthrough');
   }
   layout(instant) {
@@ -420,10 +423,13 @@ class HorizonSystem {
 
   /* ---- inicialização ---- */
   boot() {
-    document.querySelectorAll('[data-boot-icon]').forEach(i => { i.innerHTML = icon(i.dataset.bootIcon); });
+    document.querySelectorAll('[data-boot-art]').forEach(i => { i.innerHTML = art(i.dataset.bootArt); });
+    this.door = new Gate(this); this.door.start(); this.install = new Install(); this.install.offer();
+    // O mundo escolhido já fica pronto enquanto a pessoa lê: no clarão ele aparece inteiro.
+    this.worldReady = new Promise(r => setTimeout(r, 1200)).then(() => (this.settings.world === 'home' ? this.renderer.compileAsync(this.scene, this.camera) : this.setWorld(this.settings.world, { enter: false }))).catch(() => {});
     const btn = $('enter-btn');
     btn.addEventListener('click', () => {
-      btn.disabled = true; btn.textContent = 'Preparando…';
+      btn.disabled = true; btn.firstElementChild.textContent = 'Preparando…'; this.install.entering = true; this.install.close();
       // As três permissões partem do mesmo toque, sem await no meio: o iOS exige.
       const gyro = GyroscopeController.requestPermission();
       const camera = this.openCamera();
@@ -441,25 +447,24 @@ class HorizonSystem {
       audioP.then(ok => { mark('step-audio', ok, ok ? 'Ativo' : 'Bloqueado'); return ok; }, () => { mark('step-audio', false, 'Bloqueado'); return false; }),
     ]);
     this.state.camera = camera === true;
-    await new Promise(r => setTimeout(r, 420));
-    const intro = this.tour.intro();
-
-    this.sound.setAmbience(this.settings.ambience); this.sound.setRain(this.settings.rain);
-    this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
-    if (this.settings.world !== 'home') this.setWorld(this.settings.world, { enter: false });
-    this.apps.restore();
-    $('hud').hidden = false; document.body.classList.remove('booting');
-    $('boot').classList.add('leaving'); setTimeout(() => $('boot').remove(), 900);
-    this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
-    try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
-
+    await Promise.all([new Promise(r => setTimeout(r, 480)), Promise.race([this.worldReady, new Promise(r => setTimeout(r, 4000))])]);
+    const dive = this.door.dive(() => this.#open());
     if (this.state.camera) this.startHands();
-    await intro;
+    await dive;
     if (this.settings.tour < TOUR_VERSION) await this.tour.run();
     this.recenter(true); this.dock.summon(); this.sound.play('menuOpen');
     setTimeout(() => this.apps.questub.warm(), 900);
     if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
     if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
+  }
+  /** No clarão da entrada, a cena da porta dá lugar ao mundo. */
+  #open() {
+    this.sound.setAmbience(this.settings.ambience); this.sound.setRain(this.settings.rain);
+    this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
+    this.apps.restore();
+    $('hud').hidden = false; document.body.classList.remove('booting');
+    this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
+    navigator.wakeLock?.request('screen').then(w => { this.wake = w; }, () => {});
   }
 
   #cameraError(e) {
@@ -485,7 +490,16 @@ class HorizonSystem {
     track.addEventListener('ended', () => { if (!document.hidden) this.#reopenCamera(); });
     await this.video.play();
   }
+  /** Depois de voltar ao app: confere se a imagem anda mesmo. Parada ou preta, abre a câmera de novo. */
+  async #wakeCamera() {
+    const v = this.video, track = v.srcObject?.getVideoTracks()[0]; if (!track) return;
+    if (track.readyState === 'ended') return this.#reopenCamera();
+    v.play().catch(() => {}); const t = v.currentTime;
+    for (let i = 0; i < 14; i++) { await new Promise(r => setTimeout(r, 100)); if (document.hidden || (v.currentTime !== t && !track.muted)) return; }
+    await this.#reopenCamera();
+  }
   async #reopenCamera() {
+    this.video.srcObject?.getTracks().forEach(t => t.stop());
     try { await this.openCamera(); this.state.camera = true; } catch { this.toast('A câmera parou', 'Recarregue a página para reativar.', 'warn'); }
   }
 
@@ -512,14 +526,16 @@ class HorizonSystem {
     addEventListener('resize', settle);
     new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - this.view.W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
     addEventListener('orientationchange', () => { setTimeout(onResize, 120); setTimeout(onResize, 420); });   // o iOS informa o tamanho antigo por um instante
-    document.addEventListener('visibilitychange', async () => {
-      if (document.hidden) return;
-      this.last = performance.now();
-      this.sound.resume();
-      const track = this.video.srcObject?.getVideoTracks()[0];
-      if (track?.readyState === 'ended') this.#reopenCamera(); else this.video.play().catch(() => {});
+    // Sair do app congela a câmera, o detector e, às vezes, a placa de vídeo. Na volta tudo recomeça limpo.
+    const leave = () => { if (this.gone) return; this.gone = true; this.hands.sleep(); };
+    const back = async () => {
+      if (document.hidden || !this.gone) return; this.gone = false;
+      this.last = performance.now(); this.sound.resume(); this.#viewport();
+      await this.#wakeCamera(); this.hands.wake();
       try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
-    });
+    };
+    document.addEventListener('visibilitychange', () => (document.hidden ? leave() : back()));
+    addEventListener('pagehide', leave); addEventListener('pageshow', back);
     // O iOS suspende o áudio após ligações e bloqueio de tela; qualquer toque o retoma.
     addEventListener('pointerdown', e => { this.sound.resume(); this.lastTouch = { x: e.clientX, y: e.clientY, t: performance.now() }; }, true);
     $('home-btn').addEventListener('click', () => (this.arena ? this.arena.pause() : this.toggleMenu()));
@@ -674,7 +690,7 @@ class HorizonSystem {
   #originOf(id, el) {
     const r = el?.isConnected && el.getBoundingClientRect(), a = this.apps.info[id]; if (!r?.width || !a) return null;
     el.classList.remove('launching'); void el.offsetWidth; el.classList.add('launching'); setTimeout(() => el.classList.remove('launching'), 700);
-    const px = Math.max(r.width, r.height); return { ...this.anglesAt(r.left + r.width / 2, r.top + r.height / 2), dist: this.dock.panel.now.dist * .98, px, color: a.color, icon: a.icon };
+    const px = Math.max(r.width, r.height); return { ...this.anglesAt(r.left + r.width / 2, r.top + r.height / 2), dist: this.dock.panel.now.dist * .98, px, color: a.color, icon: a.icon, id };
   }
   takeOrigin() { const o = this.origin; this.origin = null; return o; }
   /** Chamado pelo gerenciador sempre que uma janela aparece: a Dock sai da frente. */

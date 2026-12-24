@@ -3,13 +3,14 @@
  * No iPhone o áudio é tratado pelo Ditado da Apple, e o primeiro uso precisa de um toque com o dedo.
  */
 import { h, icon, iconButton } from './window-manager.js';
+import { art } from './app-icons.js';
 import { openSheet } from './apps.js';
 
 const plain = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w\s%]/g, ' ').replace(/\s+/g, ' ').trim();
 /** Palavras que levam a cada app, das mais específicas para as mais gerais. */
 const APPS = [['scan', /escane|escanear/], ['saber', /sabre|ritmo|saber/], ['hoops', /basquete|cesta/], ['arena', /tiro|arena|robo|atirar/], ['pet', /bichinho|mascote|\bpet\b/], ['gallery', /galeria|fotos?|quadros?/], ['notes', /notas?|lembretes?/], ['sandbox', /sandbox|sandebox|objetos|fisica/], ['draw', /desenh/], ['worlds', /mundos?|cenarios?/], ['widgets', /widgets?|relogio|clima|calendario/], ['settings', /configurac|ajustes/], ['browser', /navegador|internet|\bsite/], ['library', /biblioteca|aplicativos|\bapps?\b/], ['questub', /quest(ub|ube|iube)?|you ?tube|videos?/]];
-const WORLDS = [['space', /espaco|planeta|galaxia/, 'Espaço'], ['sea', /\bmar\b|oceano|praia/, 'Fundo do mar'], ['city', /cidade|noite na cidade|predios/, 'Cidade'], ['snow', /neve|montanha|frio/, 'Neve'], ['home', /lago|inicial|normal|original/, 'Lago']];
-const EXAMPLES = ['Abrir Questub', 'Tocar música para relaxar', 'Modo cinema', 'Ir para o espaço', 'Criar nota comprar pão', 'Pausar'];
+const WORLDS = [['bed', /\bcama\b/, 'Cama no oceano'], ['space', /espaco|planeta|galaxia/, 'Espaço'], ['sea', /fundo do oceano|\bmar\b|praia/, 'Fundo do mar'], ['bed', /oceano|chuva/, 'Cama no oceano'], ['city', /cidade|noite na cidade|predios/, 'Cidade'], ['snow', /neve|montanha|frio/, 'Neve'], ['home', /lago|inicial|normal|original/, 'Lago']];
+const EXAMPLES = ['Abrir Questub', 'Tocar música para relaxar', 'Modo cinema', 'Ir para o espaço', 'Ir para a cama no oceano', 'Criar nota comprar pão', 'Pausar'];
 
 export class Voice {
   constructor(sys) { this.sys = sys; this.SR = window.SpeechRecognition || window.webkitSpeechRecognition; }
@@ -39,7 +40,7 @@ export class Voice {
   stop() { this.rec?.stop(); }
   #card(title, text, talk) {
     this.sheet?.close(); const close = () => { this.sheet?.close(); this.sheet = null; };
-    this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': title }, h('header', {}, h('span', { class: 'app-ic g-red', html: icon('mic') }), h('h2', { text: title }), iconButton('close', 'Fechar', close)), h('p', { text }),
+    this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': title }, h('header', {}, h('span', { class: 'app-ic g-red', html: art('voice') }), h('h2', { text: title }), iconButton('close', 'Fechar', close)), h('p', { text }),
       talk ? h('button', { class: 'btn primary big', text: 'Falar agora', on: { click: () => { close(); this.#listen(); } } }) : h('button', { class: 'btn primary big', text: 'Entendi', on: { click: close } })));
   }
 

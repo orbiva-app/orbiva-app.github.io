@@ -7,6 +7,7 @@
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, toggle } from './window-manager.js';
+import { art } from './app-icons.js';
 import { textField } from './virtual-keyboard.js';
 import { store, openSheet } from './apps.js';
 
@@ -125,7 +126,7 @@ export class Gallery extends DecorApp {
   /** O iPhone só abre as fotos com um toque de verdade na tela. */
   choose() {
     this.sheet?.close(); const input = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'file-in', on: { change: () => { const f = [...input.files].slice(0, 12); this.sheet?.close(); this.sheet = null; this.#add(f); } } });
-    this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': 'Adicionar fotos' }, h('header', {}, h('span', { class: 'app-ic g-violet', html: icon('photo') }), h('h2', { text: 'Adicionar fotos' }), iconButton('close', 'Fechar', () => { this.sheet?.close(); this.sheet = null; })),
+    this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': 'Adicionar fotos' }, h('header', {}, h('span', { class: 'app-ic g-violet', html: art('gallery') }), h('h2', { text: 'Adicionar fotos' }), iconButton('close', 'Fechar', () => { this.sheet?.close(); this.sheet = null; })),
       h('p', { text: 'Toque com o dedo no botão para escolher. As fotos ficam só neste aparelho.' }), h('label', { class: 'btn primary big file-btn' }, 'Escolher fotos', input)));
   }
   async #add(files) {

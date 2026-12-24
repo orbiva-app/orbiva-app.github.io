@@ -2,12 +2,15 @@
  * world-bed.js: Cama no oceano. Uma cama de dossel flutuando em mar aberto, com chuva forte, céu fechado e luz quente.
  *
  *   chegada   a pessoa começa acima das nuvens, sob a lua, desce devagar por dentro delas e pousa na cama
- *   balanço   quem balança é a cama; o horizonte e as janelas ficam parados, para não dar enjoo
+ *   lugar     a pessoa fica recostada sempre no mesmo ponto da cama (SEAT), com qualquer altura escolhida nos ajustes
+ *   balanço   a cama gira em torno dos olhos de quem está nela e o mar sobe e desce em volta: a vista não sai do lugar
+ *   céu       com a chuva no zero as nuvens abrem: lua e estrelas à noite, sol baixo de dia
  *   custo     mar, chuva e nuvens são animados na placa de vídeo; a textura de nuvens é desenhada uma vez
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { World, PASS, NOISE } from './worlds.js';
+import { BedLife } from './bed-life.js';
 
 const { clamp, smoothstep } = THREE.MathUtils, TAU = Math.PI * 2;
 /** Ondas longas e lentas: direção x, direção z, número de onda, altura, velocidade. As mesmas no shader e aqui, para a cama acompanhar o mar. */
@@ -20,26 +23,31 @@ const SEA = /* glsl */`
     return r * uWave * mix(.42, 1., smoothstep(2.5, 14., length(p)));
   }`;
 const AIR = /* glsl */`
-  uniform float uNight, uFlash, uAbove; uniform vec3 uBolt;
-  vec3 horizon() { return mix(vec3(.60, .67, .73), vec3(.105, .145, .215), uNight) + uFlash * vec3(.10, .12, .16); }
-  vec3 zenith() { return mix(vec3(.31, .38, .46), vec3(.035, .052, .095), uNight) + uFlash * vec3(.12, .14, .19); }`;
+  uniform float uNight, uFlash, uAbove, uClear; uniform vec3 uBolt;
+  vec3 horizon() { return mix(mix(vec3(.60, .67, .73), vec3(.105, .145, .215), uNight), mix(vec3(.98, .77, .60), vec3(.115, .150, .315), uNight), uClear) + uFlash * vec3(.10, .12, .16); }
+  vec3 zenith() { return mix(mix(vec3(.31, .38, .46), vec3(.035, .052, .095), uNight), mix(vec3(.30, .50, .76), vec3(.014, .022, .072), uNight), uClear) + uFlash * vec3(.12, .14, .19); }`;
 const LAMP = new THREE.Vector3(.66, 1.02, -.62), TOP = 2.62, HW = 1.18, Z0 = -1.95, Z1 = .92;      // lampião, altura do dossel e medidas da cama
+/** Altura dos olhos em relação à cama. O mundo inteiro sobe ou desce para que ela caia na câmera. */
+const SEAT = 1.6;
 const START = 74, CLOUD = 38, TIME = 13.5;
 
 class Bed extends World {
   build() {
-    const { sys } = this; this.group.position.y = 0;
-    Object.assign(this.u, { uWave: { value: 1 }, uFlash: { value: 0 }, uAbove: { value: 0 }, uBolt: { value: new THREE.Vector3(.4, .35, -.85).normalize() }, uRain: { value: 1 }, uLamp: { value: 1 }, uMist: { value: 0 }, uLampAt: { value: LAMP.clone() } });
+    this.seat = true;
+    Object.assign(this.u, { uWave: { value: 1 }, uFlash: { value: 0 }, uAbove: { value: 0 }, uClear: { value: 0 }, uBolt: { value: new THREE.Vector3(.4, .35, -.85).normalize() }, uRain: { value: 1 }, uLamp: { value: 1 }, uMist: { value: 0 }, uLampAt: { value: LAMP.clone() } });
     // Ruído que se repete sem emenda: nuvens (r, g) e detalhe da água (b, a).
     const tile = this.bake(`varying vec2 vUv;
       float tn(vec2 p, float per, float s) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h1(mod(i, per) + s), h1(mod(i + vec2(1, 0), per) + s), f.x), mix(h1(mod(i + vec2(0, 1), per) + s), h1(mod(i + vec2(1, 1), per) + s), f.x), f.y); }
       float tf(vec2 u, float per, float s) { float a = .5, v = 0.; for (int i = 0; i < 6; i++) { v += a * tn(u * per, per, s); per *= 2.; a *= .52; s += 17.3; } return v; }
       void main() { vec2 w = vec2(tf(vUv, 4., 3.), tf(vUv, 4., 51.)) - .5; gl_FragColor = vec4(tf(vUv + w * .22, 5., 9.), tf(vUv - w * .18, 7., 77.), tf(vUv, 12., 31.), tf(vUv, 12., 131.)); }`, 512, 512, true);
     this.tile = { value: tile };
-    this._sky(); this._water(); this._rain(); this._bed(); this._far(); this._clouds();
+    this._sky(); this._water(); this._rain(); this._bed(); this._far(); this._clouds(); this.life = new BedLife(this, AIR, LAMP);
     this.t0 = -1; this.bolt = 5; this.flash = 0; this.group.traverse(o => { o.frustumCulled = false; });
-    this.rig.position.y = this.rigY = sys.settings.eyeHeight - 1.6;
+    this._place(0);
   }
+
+  /** Põe o mundo na altura certa. alt: quanto a pessoa ainda está acima da cama, na chegada. */
+  _place(alt) { const y = this.base = this.sys.settings.eyeHeight - SEAT; this.group.position.y = y - alt; this.u.uLampAt.value.y = LAMP.y + y - alt; }
 
   _sky() {
     this.dome = this.add(new THREE.SphereGeometry(300, 40, 24), this.mat(PASS, `varying vec3 vP; uniform float uTime; uniform sampler2D uT; ${NOISE} ${AIR} void main(){
@@ -47,6 +55,12 @@ class Bed extends World {
       vec2 q = d.xz / (e + .20) * .30; float n = texture2D(uT, q * .45 + uTime * vec2(.0016, .0022)).r * .62 + texture2D(uT, q * 1.15 + uTime * vec2(-.0030, .0048)).g * .38;
       vec3 c = mix(zenith() * .72, mix(horizon(), zenith(), .35) * 1.12, smoothstep(.30, .68, n)); c = mix(c, horizon(), exp(-e * 5.)); { float az = atan(d.x, -d.z), v = texture2D(uT, vec2(az * 1.2 + e * .35, e * .22 - uTime * .035)).b; c = mix(c, horizon() * .84, smoothstep(.42, .70, v) * exp(-e * 3.2) * .55); }
       c += uFlash * vec3(.75, .85, 1.) * exp(-acos(clamp(dot(d, uBolt), -1., 1.)) * 3.2) * smoothstep(.25, .75, n) * 1.5;
+      if (uClear > .001) {                                       // sem chuva: as nuvens abrem
+        vec3 M = normalize(vec3(-.32, .25, -.88)), g = mix(horizon(), zenith(), pow(clamp(d.y * 1.5, 0., 1.), .62)); float m = dot(d, M), veil = smoothstep(.50, .78, n) * .55, dark = uNight * (1. - veil);
+        g += dark * (stars(d, 120., .980) + stars(d, 210., .965) * .45) * smoothstep(.0, .22, d.y) * (.65 + .35 * sin(uTime * 2. + d.x * 90.)); g += dark * vec3(.16, .15, .30) * exp(-pow(dot(d, normalize(vec3(.55, .42, .72))) * 3., 2.)) * smoothstep(.3, .8, n + .2) * .8;
+        g += mix(vec3(1., .80, .52) * (smoothstep(.9975, .9990, m) + pow(max(m, 0.), 14.) * .55), vec3(.95, .95, .88) * smoothstep(.99885, .99915, m) * (.82 + .18 * n3(d * 40.)) + vec3(.40, .48, .85) * pow(max(m, 0.), 40.) * .32, uNight);
+        float id = floor(uTime / 9.), f = fract(uTime / 9.) * 9.; vec3 a0 = normalize(vec3(h1(vec2(id, 1.)) * 2. - 1., .55 + h1(vec2(id, 2.)) * .3, -.3 - h1(vec2(id, 3.)))), hd = normalize(a0 + vec3(.55, -.30, .1) * f * .9), tl = normalize(a0 + vec3(.55, -.30, .1) * max(0., f * .9 - .22)), sg = hd - tl; float q0 = clamp(dot(d - tl, sg) / max(dot(sg, sg), 1e-5), 0., 1.); g += dark * vec3(.85, .93, 1.) * smoothstep(.0035, .0, length(d - tl - sg * q0)) * q0 * step(f, .85) * smoothstep(.85, .5, f) * 1.6;
+        c = mix(c, mix(g, horizon() * 1.05, veil * .5), uClear); }
       if (uAbove > .001) {                                       // acima das nuvens: lua, estrelas e um fio de luz no horizonte
         vec3 s = mix(vec3(.16, .13, .30), vec3(.018, .025, .075), smoothstep(-.05, .55, d.y)); s += vec3(.95, .50, .42) * exp(-abs(d.y + .02) * 9.) * .42;
         vec3 M = normalize(vec3(-.32, .36, -.88)); float m = dot(d, M); s += vec3(.95, .95, .88) * smoothstep(.99885, .99915, m) * (.82 + .18 * n3(d * 40.)) + vec3(.45, .52, .85) * pow(max(m, 0.), 40.) * .35;
@@ -72,6 +86,8 @@ class Bed extends World {
         vec3 c = mix(deep, crest, smoothstep(-.35, .75, vH + (a.r - .5) * .5)); c = mix(c, up, F * .9);
         // Espuma: fios nas cristas e um anel onde a jangada toca a água.
         float raft = length(max(abs(vP.xz - vec2(0., -.5)) - vec2(1.42, 1.72), 0.)), foam = smoothstep(.60, .80, b.r * .55 + a.g * .45 + vH * .34) * .32 * fade + smoothstep(.55, 0., raft + (b.r - .5) * .7) * .5 * step(.001, raft); c = mix(c, horizon() * 1.12 + .05, clamp(foam, 0., .75));
+        // Céu aberto: o rastro da lua ou do sol e, à noite, a espuma que brilha.
+        c += uClear * mix(vec3(1., .66, .36), vec3(.60, .70, .98), uNight) * pow(max(dot(r, normalize(vec3(-.32, .25, -.88))), 0.), mix(50., 130., uNight)) * 1.3 + uClear * uNight * vec3(.03, .46, .58) * clamp(foam, 0., 1.) * .8;
         // O lampião pinta a água em volta.
         vec3 L = uLampAt - vP; float ld = length(L); L /= ld; c += vec3(1., .55, .22) * uLamp * (pow(max(dot(reflect(-L, N), V), 0.), 22.) * 1.25 + .10) * (1. / (1. + ld * ld * .13)) * mix(.55, 1., uNight);
         c = mix(c, horizon(), 1. - exp(-pow(dist * .0145, 1.35))); gl_FragColor = vec4(c, 1.); }`, {}, { uT: this.tile }), 0);
@@ -158,29 +174,32 @@ class Bed extends World {
     this.mist = this.add2(g, new THREE.SphereGeometry(.5, 12, 8), this.mat(PASS, `uniform float uMist; ${AIR} void main(){ gl_FragColor = vec4(mix(horizon() * 1.12, vec3(.62, .62, .80), uAbove), uMist); }`, { side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false }), 20);
   }
 
+  touch(p) { return this.t0 < 0 && this.life.touch(p); }
+
   /* ---- chegada ---- */
   begin() {
-    this.t0 = 0; this.said = 0; this.sky2.visible = true; this.lit.value = 0; this.u.uLamp.value = .25; this.u.uAbove.value = 1; this.group.position.y = -START; document.body.classList.add('dreaming');
+    this.t0 = 0; this.said = 0; this.sky2.visible = true; this.lit.value = 0; this.u.uLamp.value = .25; this.u.uAbove.value = 1; this._place(START); document.body.classList.add('dreaming');
     this.cap ??= Object.assign(document.createElement('div'), { id: 'dream' }); document.body.append(this.cap); this.sys.sound.play('dream');
     this.skip = () => { if (this.t0 > 1) this.t0 = Math.max(this.t0, TIME - 1.2); }; setTimeout(() => addEventListener('pointerdown', this.skip), 600);
   }
   _say(t) { this.cap.classList.remove('show'); setTimeout(() => { this.cap.textContent = t; if (t) this.cap.classList.add('show'); }, 350); }
-  _end() { this.t0 = -1; this.group.position.y = 0; this.sky2.visible = false; this.u.uMist.value = this.u.uAbove.value = 0; document.body.classList.remove('dreaming'); removeEventListener('pointerdown', this.skip); this.cap.classList.remove('show'); setTimeout(() => this.cap?.remove(), 900); this.sys.sound.play('land'); this.sys.recenter?.(true); this.sys.dock.summon(); }
+  _end() { this.t0 = -1; this._place(0); this.sky2.visible = false; this.u.uMist.value = this.u.uAbove.value = 0; document.body.classList.remove('dreaming'); removeEventListener('pointerdown', this.skip); this.cap.classList.remove('show'); setTimeout(() => this.cap?.remove(), 900); this.sys.sound.play('land'); this.sys.recenter?.(true); this.sys.dock.summon(); setTimeout(() => this.sys.env === this && this.sys.hint?.('Toque no gato, no lampião ou na baleia de pelúcia', 5200), 2600); }
   _arrive(dt) {
-    const T = this.t0 += dt, k = clamp(T / TIME, 0, 1), alt = k < .42 ? THREE.MathUtils.lerp(START, CLOUD, (k / .42) ** 1.5) : CLOUD * .82 * (1 - (k - .42) / .58) ** 2.6, was = this.group.position.y;
-    this.group.position.y = -alt - Math.max(0, 0); this.u.uMist.value = Math.exp(-(((k - .42) / .065) ** 2)) * 1.02; this.u.uAbove.value = k < .42 ? 1 : 0; void was;
-    const cam = this.sys.camera.position; this.mist.position.set(cam.x, cam.y + alt, cam.z); if (k > .5) this.sky2.children[0].visible = this.sky2.children[1].visible = false; else this.sky2.children[0].visible = this.sky2.children[1].visible = true;
+    const T = this.t0 += dt, k = clamp(T / TIME, 0, 1), alt = k < .42 ? THREE.MathUtils.lerp(START, CLOUD, (k / .42) ** 1.5) : CLOUD * .82 * (1 - (k - .42) / .58) ** 2.6;
+    this._place(alt); this.u.uMist.value = Math.exp(-(((k - .42) / .065) ** 2)) * 1.02; this.u.uAbove.value = k < .42 ? 1 : 0;
+    const cam = this.sys.camera.position; this.mist.position.set(cam.x, cam.y - this.group.position.y, cam.z); if (k > .5) this.sky2.children[0].visible = this.sky2.children[1].visible = false; else this.sky2.children[0].visible = this.sky2.children[1].visible = true;
     this.water.visible = this.drops.visible = k > .42; this.u.uLamp.value = .25 + .75 * smoothstep(k, .72, .95); this.lit.value = Math.max(0, (k - .62) / .34) * 44;
     if (this.said === 0 && T > 1.2) { this.said = 1; this._say('Respire fundo'); } if (this.said === 1 && T > 5.2) { this.said = 2; this._say(''); } if (this.said === 2 && T > 7.4) { this.said = 3; this._say('Está chovendo lá fora'); this.sys.sound.play('thunder', { g: .5 }); }
     if (k >= 1) this._end();
   }
 
   tick(dt, t) {
-    const S = this.sys.settings, sway = S.sway ?? .6, e = 1 - Math.exp(-dt * 1.5); this.u.uWave.value += (.35 + sway * 1.05 - this.u.uWave.value) * e; this.u.uRain.value += ((S.rain ?? .85) - this.u.uRain.value) * e;
-    this.rigY = S.eyeHeight - 1.6; if (this.t0 >= 0) this._arrive(dt); else this.u.uLamp.value = 1 + .05 * Math.sin(t * 9) * Math.sin(t * 5.3);
-    // A cama acompanha as ondas que passam por baixo dela, com o balanço bem amortecido.
+    const S = this.sys.settings, sway = S.sway ?? .6, e = 1 - Math.exp(-dt * 1.5); this.u.uWave.value += (.35 + sway * 1.05 - this.u.uWave.value) * e; this.u.uRain.value += ((S.rain ?? .85) - this.u.uRain.value) * e; this.u.uClear.value += (((S.rain ?? .85) < .1 ? 1 : 0) - this.u.uClear.value) * (1 - Math.exp(-dt * .7));
+    if (this.t0 >= 0) this._arrive(dt); else { this._place(0); this.life.tick(dt, t); }
+    // A cama acompanha as ondas que passam por baixo dela. O giro é em torno dos olhos e quem sobe e desce é a água:
+    // o ponto da cama onde a pessoa está nunca muda.
     let y = 0, sx = 0, sz = 0; for (const [dx, dz, k, a, w] of WAVES) { const f = t * w - dz * k * .5, c = Math.cos(f) * k * a; y += Math.sin(f) * a; sx += c * dx; sz += c * dz; } const g = this.u.uWave.value * .42;
-    this.rig.position.y = this.rigY + y * g * .30; this.rig.rotation.set(sz * g * .62, 0, -sx * g * .62); this.flame.scale.set(1 + .1 * Math.sin(t * 13), 1 + .16 * Math.sin(t * 17 + 1), 1);
+    const R = this.rig; R.rotation.set(sz * g * .62, 0, -sx * g * .62); R.position.set(0, -SEAT, 0).applyEuler(R.rotation); R.position.y += SEAT; this.water.position.y = -.02 - y * g * .30; this.flame.scale.set(1 + .1 * Math.sin(t * 13), 1 + .16 * Math.sin(t * 17 + 1), 1);
     this.dome.position.y = -this.group.position.y; const a = t * .42; this.beam.rotation.y = a; const face = Math.max(0, Math.cos(a + Math.PI / 2 - Math.atan2(58, 122))); this.see.value = .25 + face ** 40;
     // Relâmpagos distantes; o trovão chega depois, baixo.
     if (this.t0 < 0 && (this.bolt -= dt) < 0) { this.bolt = 14 + Math.random() * 24; if ((S.rain ?? .85) > .45) { this.flash = 1; const b = Math.random() * TAU; this.u.uBolt.value.set(Math.sin(b), .32, Math.cos(b)).normalize(); clearTimeout(this.boom); this.boom = setTimeout(() => this.sys.env === this && this.group.visible && this.sys.sound.play('thunder', { pan: Math.sin(b - this.sys.gyro.yaw) * -.6, amb: true }), 1800 + Math.random() * 1500); } }

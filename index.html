@@ -15,7 +15,16 @@
   <!-- O player do YouTube recusa a incorporação (erro 153) se a página não enviar o Referer. -->
   <meta name="referrer" content="strict-origin-when-cross-origin">
 
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Cg fill='none' stroke='%2375b8ff' stroke-width='3'%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(-28 32 32)'/%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(62 32 32)' opacity='.5'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='8' fill='%23dff0ff'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Orbiva">
+  <meta property="og:description" content="Seu espaço, na sua frente. Abra no iPhone.">
+  <meta property="og:url" content="https://orbiva-app.github.io/">
+  <meta property="og:image" content="https://orbiva-app.github.io/assets/capa.jpg">
+  <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="stylesheet" href="css/horizon-theme.css">
@@ -65,23 +74,23 @@
     </div>
   </form>
 
-  <!-- Tela de inicialização -->
+  <!-- Tela de inicialização. O planeta atrás dela é desenhado por js/gate.js no lugar reservado em #boot-orb -->
   <main id="boot">
-    <div class="boot-glow" aria-hidden="true"></div>
+    <div id="boot-orb" aria-hidden="true"></div>
     <section class="boot-card">
-      <div class="boot-orb" aria-hidden="true"><svg viewBox="0 0 120 120"><defs><radialGradient id="og" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#8fcaff"/><stop offset="1" stop-color="#3a5bff"/></radialGradient></defs><g class="o2"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(62 60 60)"/></g><g class="o1"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(-28 60 60)"/></g><circle class="core" cx="60" cy="60" r="17" fill="url(#og)"/><circle class="moon" cx="60" cy="60" r="5"/></svg></div>
-      <h1>Orbiva</h1>
+      <h1 aria-label="Orbiva"><span aria-hidden="true">O</span><span aria-hidden="true">r</span><span aria-hidden="true">b</span><span aria-hidden="true">i</span><span aria-hidden="true">v</span><span aria-hidden="true">a</span></h1>
       <p class="boot-sub">Vire o iPhone de lado, segure à altura dos olhos e deixe uma das mãos livre atrás dele.</p>
 
       <ul class="boot-steps" aria-label="Permissões necessárias">
-        <li id="step-gyro"><i data-boot-icon="gyro"></i><span><b>Movimento</b><small>Olhar ao redor em 360°</small></span><em></em></li>
-        <li id="step-camera"><i data-boot-icon="camera"></i><span><b>Câmera traseira</b><small>Passthrough e mãos</small></span><em></em></li>
-        <li id="step-audio"><i data-boot-icon="audio"></i><span><b>Som</b><small>Efeitos da interface</small></span><em></em></li>
+        <li id="step-gyro"><i class="app-ic" data-boot-art="gyro"></i><b>Movimento</b><em>Olhar em volta</em></li>
+        <li id="step-camera"><i class="app-ic" data-boot-art="camera"></i><b>Câmera</b><em>Sala e mãos</em></li>
+        <li id="step-audio"><i class="app-ic" data-boot-art="audio"></i><b>Som</b><em>Efeitos</em></li>
       </ul>
 
       <div id="boot-warning" class="boot-warning" hidden></div>
 
-      <button id="enter-btn" class="btn primary big" type="button">Entrar no Orbiva</button>
+      <button id="enter-btn" class="btn big" type="button"><span>Entrar no Orbiva</span></button>
+      <div id="boot-install"></div>
       <p class="boot-foot">A imagem da câmera é processada só neste aparelho. Olhe em volta antes de se mover.</p>
     </section>
   </main>
@@ -100,7 +109,7 @@
         btn.disabled = true;
       } else if (!window.isSecureContext) {
         warn('Esta página está em http://', 'O iOS só libera câmera e giroscópio em endereços <code>https://</code> ou em <code>localhost</code>. Abra a versão segura deste site para usar mãos, passthrough e visão 360°.');
-        btn.textContent = 'Continuar sem câmera e sensores';
+        btn.firstElementChild.textContent = 'Continuar sem câmera e sensores';
       }
       window.__bootWarn = warn;
       window.addEventListener('error', function (e) {

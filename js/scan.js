@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, segmented } from './window-manager.js';
+import { art } from './app-icons.js';
 import { GRID } from './space.js';
 
 const { clamp } = THREE.MathUtils, D2R = Math.PI / 180;
@@ -40,7 +41,7 @@ export class RoomScan {
     const out = h('output', { text: metres(sys.settings.eyeHeight, 2) + ' m' }), step = d => { sys.set('eyeHeight', Math.round(clamp(sys.settings.eyeHeight + d, .8, 2.1) * 100) / 100); out.textContent = metres(sys.settings.eyeHeight, 2) + ' m'; };
     const about = h('small', { text: MODES[this.mode][1] }), pick = segmented(Object.entries(MODES).map(([k, v]) => [k, v[0]]), this.mode, v => { this.mode = v; memo.set('hz.scan', v); about.textContent = MODES[v][1]; });
     this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Escaneamento de sala' },
-      h('header', {}, h('span', { class: 'app-ic g-green', html: icon('scan') }), h('h2', { text: 'Escaneamento de sala' }), iconButton('close', 'Fechar', () => this.#sheet(null))),
+      h('header', {}, h('span', { class: 'app-ic g-green', html: art('scan') }), h('h2', { text: 'Escaneamento de sala' }), iconButton('close', 'Fechar', () => this.#sheet(null))),
       old ? h('p', { class: 'scan-old', html: icon('check') }, h('span', { text: `Sala salva: ${this.#describe(old)}` })) : null,
       h('div', { class: 'scan-tips' }, tip('1', 'Chão', 'Mostre um pedaço livre do chão e dê um passo para o lado.'), tip('2', 'Volta', 'Gire devagar e mostre paredes, cantos e móveis.'), tip('3', 'Passeio', 'Ande por todo o espaço que você vai usar.')),
       h('div', { class: 'scan-mode' }, pick, about),
@@ -287,7 +288,7 @@ export class RoomScan {
     space.setRoom(room); this.pct = 1; const saved = space.store();
     await new Promise(r => setTimeout(r, 2600)); if (this.stage !== 'done') return;
     const stat = (v, l) => h('div', {}, h('b', { text: v }), l), size = this.#size(room), n = room.walls.length, f = room.furniture;
-    this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Sala pronta' }, h('header', {}, h('span', { class: 'app-ic g-green', html: icon('check') }), h('h2', { text: 'Sala pronta' })),
+    this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Sala pronta' }, h('header', {}, h('span', { class: 'app-ic g-green', html: art('check') }), h('h2', { text: 'Sala pronta' })),
       h('div', { class: 'arena-stats' }, stat(size ? `${metres(size[0])} × ${metres(size[1])}` : metres(room.floorArea) + ' m²', size ? 'metros' : 'de chão'), stat(n, n === 1 ? 'parede' : 'paredes'), stat(room.ceilingY ? metres(room.ceilingY, 2) + ' m' : '-', 'altura do teto'), stat(f, f === 1 ? 'móvel ou objeto' : 'móveis e objetos')),
       h('p', { class: 'scan-old', html: icon('check') }, h('span', { text: `${this.fine ? 'Modo avançado: ' : ''}${room.shots} fotos, detalhe de ${Math.round(room.voxel * 100)} cm` })),
       h('p', { text: 'Os objetos 3D agora se apoiam nos seus móveis e somem atrás das suas paredes.' }),

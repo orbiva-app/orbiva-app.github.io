@@ -40,6 +40,8 @@ export class RoomSpace {
   get height() { return this.sys.settings.eyeHeight; }
   /** Precisa dos dois sensores: sem eles, tudo funciona como antes, com a pessoa parada. */
   get possible() { return this.sys.state.camera && this.sys.gyro.active && typeof Worker !== 'undefined' && !!window.createImageBitmap; }
+  /** Mundos em que a pessoa está sentada: a vista fica presa a um ponto, mesmo que o rastreador ande. */
+  get seated() { const e = this.sys.env; return !!e?.seat && e.group.visible; }
   get tracking() { return this.on && this.state === 'ok'; }
 
   /* ---- ligar e desligar ---- */
@@ -194,6 +196,8 @@ export class RoomSpace {
       }
       const d = wrap(this.yawFix - gyro.drift); gyro.drift += d * (1 - Math.exp(-dt * 3));
     } else if (!this.anchored && Math.abs(camera.position.y - this.height) > .001) camera.position.y += (this.height - camera.position.y) * (1 - Math.exp(-dt * 8));
+    // Sentada (cama no oceano), a pessoa não sai do lugar. Ao voltar, a vista retoma a posição real.
+    const seat = this.seated; if (seat) camera.position.set(0, this.height, 0); else if (this.sat && !this.on) camera.position.set(this.anchored ? this.p.x : 0, this.anchored ? this.p.y : this.height, this.anchored ? this.p.z : 0); this.sat = seat;
     if (this.occluder) this.occluder.visible = this.showRoom && !this.ghost && this.sys.state.mode === 'mr';
     if (this.guard) this.#guard(dt);
     this.shadow.visible = this.shadows > 0; if (this.shadow.visible) this.#light();
@@ -222,12 +226,12 @@ export class RoomSpace {
   #showRoom(on) { this.showRoom = on; if (this.catcher) this.catcher.visible = on && this.shadows > 0; if (on) this.sys.apps?.onRoom?.(this.room); }
   /** Na sala virtual, uma grade avisa quando a parede de verdade está perto. */
   #guard(dt) {
-    const g = this.guard, c = this.sys.camera.position, near = this.showRoom && this.tracking && this.sys.state.mode === 'vr';
+    const g = this.guard, eye = this.sys.camera.position, c = this.seated ? this.p : eye, near = this.showRoom && this.tracking && this.sys.state.mode === 'vr';
     if ((this._gt = (this._gt || 0) - dt) <= 0) {
       this._gt = .12; let d = 9; if (near) for (let a = 0; a < 6.28; a += .393) for (const y of [-.25, -.8]) d = Math.min(d, this.volume.raycast({ x: c.x, y: c.y + y, z: c.z }, { x: Math.sin(a), y: 0, z: Math.cos(a) }, 1.4));
       this.wallNear = d;
     }
-    const k = near && this.wallNear < 1.1 ? 1 : 0, u = g.material.uniforms; u.uK.value += (k - u.uK.value) * (1 - Math.exp(-dt * 7)); g.visible = u.uK.value > .01; u.uEye.value.copy(c);
+    const k = near && this.wallNear < 1.1 ? 1 : 0, u = g.material.uniforms; u.uK.value += (k - u.uK.value) * (1 - Math.exp(-dt * 7)); g.visible = u.uK.value > .01; u.uEye.value.copy(c); g.position.copy(eye).sub(c);
   }
   /** Distância até a sala de verdade na direção do raio. Infinity se nada foi escaneado ali. */
   raycast(ray, max = 12) { return this.volume && this.showRoom ? this.volume.raycast(ray.origin, ray.direction, max) : Infinity; }
