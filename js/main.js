@@ -26,6 +26,9 @@ import { applySkin } from './skins.js';
 import { VrBox, BOX_DEFAULTS } from './vrbox.js';
 
 /** Apps que não encolhem o vídeo do Questub: ele mesmo, os que abrem por cima e os jogos, que o pausam. */
+const FIT_MS = [500, 800, 1300, 2000];               // intervalos entre os ajustes da imagem da câmera
+/** Um pedido à câmera pode nunca responder se o app sai da tela no meio dele. */
+const soon = (p, ms = 2500) => Promise.race([p, new Promise((_, no) => setTimeout(no, ms, new Error('a câmera não respondeu')))]);
 const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'vrbox', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
 
 const $ = id => document.getElementById(id);
@@ -523,7 +526,7 @@ class HorizonSystem {
     }
     const track = stream.getVideoTracks()[0];
     if (track.getSettings?.().facingMode === 'user') { track.stop(); throw new Error('frontal'); }   // nunca usar a frontal
-    this.wide = ''; await this.#attach(stream);
+    this.wide = ''; await this.#attach(stream); await this.#trueZoom();
   }
   async #attach(stream) {
     const old = this.video.srcObject, track = this.track = stream.getVideoTracks()[0];
@@ -543,7 +546,7 @@ class HorizonSystem {
   async #widen() {
     if (this.noWide) return false; const { track } = this, z = track?.getCapabilities?.().zoom;
     // Câmera dupla ou tripla: a mesma ligação chega a 0,5×, sem abrir outra.
-    if (z?.min <= .62) { try { await track.applyConstraints(this.#zoom(z.min)); if ((track.getSettings().zoom ?? 1) <= .62) { this.wide = 'zoom'; return true; } } catch { /* tenta a lente separada */ } }
+    if (z?.min <= .62) { try { await soon(track.applyConstraints(this.#zoom(z.min))); if ((track.getSettings().zoom ?? 1) <= .62) { this.wide = 'zoom'; return true; } } catch { /* tenta a lente separada */ } }
     const all = await navigator.mediaDevices.enumerateDevices(), d = all.find(d => d.kind === 'videoinput' && /ultra/i.test(d.label) && !/front|selfie/i.test(d.label));
     if (!d) { this.noWide = true; return false; }
     try { await this.#attach(await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: d.deviceId }, ...VIDEO } })); this.wide = 'lens'; return true; }
@@ -552,8 +555,29 @@ class HorizonSystem {
   /** O Chrome recusa zoom e tamanho no mesmo pedido; o Safari esquece o tamanho se ele não vier junto. */
   #zoom(k) { return ANDROID ? { advanced: [{ zoom: k }] } : { ...VIDEO, zoom: k, advanced: [{ zoom: k }] }; }
   async #narrow() {
-    if (this.wide === 'zoom') { await this.track.applyConstraints(this.#zoom(1)).catch(() => {}); if ((this.track.getSettings().zoom ?? 1) > .9) { this.wide = ''; return true; } }
+    if (this.wide === 'zoom') { await soon(this.track.applyConstraints(this.#zoom(1))).catch(() => {}); if ((this.track.getSettings().zoom ?? 1) > .9) { this.wide = ''; return true; } }
     await this.openCamera(); return true;
+  }
+  /** Confere o zoom da câmera. Uma ligação nova pode herdar o 0,5× da anterior, e o aparelho pode devolvê-la em outro: a sala apareceria menor. */
+  async #trueZoom(back) {
+    const { track } = this, z = track?.getCapabilities?.().zoom; if (!z || z.min > 1 || z.max < 1.1 || this.wide === 'lens') return;
+    const k = this.wide ? z.min : 1; if (Math.abs((track.getSettings().zoom ?? k) - k) < .03 && !(back && z.min < .95)) return;
+    // Pedir o zoom que ele acha que já tem não muda nada: na volta ao app, passa antes por um valor vizinho.
+    try { if (back) await soon(track.applyConstraints(this.#zoom(k * 1.03))); await soon(track.applyConstraints(this.#zoom(k))); } catch { /* fica como está */ }
+  }
+  /**
+   * O Safari desenha a câmera numa camada à parte, com tamanho próprio, e só o renova quando o elemento muda de tamanho e fica assim por
+   * uns 0,4 s. Ao sair e voltar, ou ao girar, esse tamanho pode ficar velho, e a sala aparece menor que a tela. A página não enxerga isso;
+   * então mexe 1 px na borda algumas vezes, até tudo assentar.
+   */
+  fitCamera() {
+    clearTimeout(this.fitT); if (this.box?.on) return;
+    const next = i => { this.video.classList.toggle('fit'); if (i < FIT_MS.length) this.fitT = setTimeout(next, FIT_MS[i], i + 1); }; next(0);
+  }
+  /** Camada nova para a imagem da câmera, sem pedir a câmera de novo. */
+  async #renewView() {
+    const v = this.video, s = v.srcObject; if (!s || this.box.on || s.getVideoTracks()[0]?.readyState !== 'live') return;
+    v.srcObject = null; v.srcObject = s; try { await soon(v.play(), 1200); } catch { if (!document.hidden && v.readyState < 2) await this.#reopenCamera(); }
   }
   /** A lente mudou: o que depende do ângulo dela se ajusta, e as mãos recomeçam. */
   #optics() { this.hands.engine.detailSize = this.wide ? Math.max(960, this.settings.detail) : this.settings.detail; this.hands.forget(); this.#applyFocal(); }
@@ -588,17 +612,18 @@ class HorizonSystem {
 
   /* ---- tela e campo de visão ---- */
   #listeners() {
-    const onResize = () => { this.#viewport(); if (this.box.on) { this.view.f = this.box.f; this.#applyFocal(); } this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); };
+    const onResize = () => { this.#viewport(); if (this.box.on) { this.view.f = this.box.f; this.#applyFocal(); } this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); this.fitCamera(); };
     const settle = () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); };
-    addEventListener('resize', settle);
+    addEventListener('resize', settle); this.video.addEventListener('resize', () => this.fitCamera()); addEventListener('focus', () => { if (!this.gone) this.fitCamera(); });
     new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - (this.box.on ? this.box.full : this.view).W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
     addEventListener('orientationchange', () => { setTimeout(onResize, 120); setTimeout(onResize, 420); });   // o iOS informa o tamanho antigo por um instante
     // Sair do app congela a câmera, o detector e, às vezes, a placa de vídeo. Na volta tudo recomeça limpo.
     const leave = () => { if (this.gone) return; this.gone = true; this.hands.sleep(); };
     const back = async () => {
-      if (document.hidden || !this.gone) return; this.gone = false;
+      if (document.hidden || !this.gone) return; this.gone = false; const n = this.visit = (this.visit || 0) + 1, here = () => n === this.visit && !this.gone;      // saiu de novo no meio da volta: quem cuida é a próxima
       this.last = performance.now(); this.sound.resume(); this.#viewport();
-      await this.#wakeCamera(); this.hands.wake();
+      await this.#wakeCamera(); if (here()) await this.#renewView(); if (!here()) return;
+      this.fitCamera(); this.hands.wake(); if (this.state.camera) this.lens(this.box.on && this.settings.boxWide).then(() => here() && this.#trueZoom(true));
       try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
     };
     document.addEventListener('visibilitychange', () => (document.hidden ? leave() : back()));
@@ -653,7 +678,7 @@ class HorizonSystem {
     Object.assign(this.hands.view, { W, H, f, tan: this.box.on ? Math.tan(this.camFov * DEG / 2) : 0, gain: this.box.on ? (this.wide ? 1.12 : 1.4) : 1.16 });
   }
   /** Mede tudo de novo e arruma janelas, barra e teclado. */
-  refit() { this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); this.dock.layout(true); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); }
+  refit() { this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); this.dock.layout(true); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); this.fitCamera(); }
 
   /* ---- desempenho ---- */
   /** Limite de nitidez pedido por um jogo rápido: menos pontos na tela, mais quadros por segundo. */
@@ -775,6 +800,7 @@ class HorizonSystem {
     if (!this.box.on && (this.view.tight || (this.settings.autoHide && !this.view.portrait))) setTimeout(() => this.dock.hide(), 260);
   }
   recenter(silent = false) {
+    this.fitCamera();
     const pitch = this.gyro.active ? clamp(this.gyro.pitch, -1, 1) : 0, fixed = this.space.anchored;
     // Preso à sala, o mundo não gira: são as janelas que vêm para a frente.
     this.front = fixed ? this.gyro.yaw : 0;
