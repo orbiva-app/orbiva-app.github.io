@@ -663,7 +663,7 @@ class HorizonSystem {
   #focalGoal() {
     if (this.box.on) return this.box.f;
     const { W, H, portrait } = this.view;
-    if (this.state.mode === 'mr') {
+    if (this.state.mode === 'mr' && !this.cinema?.scene) {
       const vw = this.video.videoWidth || (portrait ? 720 : 1280), vh = this.video.videoHeight || (portrait ? 1280 : 720);
       return Math.max(W / vw, H / vh) * Math.max(vw, vh) / 2 / Math.tan(this.camFov * DEG / 2);
     }
@@ -869,7 +869,7 @@ class HorizonSystem {
     if (ms < 400) this.#govern(ms);
 
     const goal = this.#focalGoal();
-    if (Math.abs(goal - this.view.f) > .4) { this.view.f = damp(this.view.f, goal, 7, dt); this.#applyFocal(); this.wm.relayout(); if (this.dock.isOpen) this.dock.layout(); }
+    if (Math.abs(goal - this.view.f) > .4) { this.view.f = damp(this.view.f, goal, 7, dt); this.#applyFocal(); this.wm.relayout(); this.cinema.fit(); if (this.dock.isOpen) this.dock.layout(); }
 
     this.gyro.update(dt);
     this.space.update(dt);
@@ -880,14 +880,14 @@ class HorizonSystem {
     for (const fn of this.updaters) fn(dt, now);
     this.cinema.update(dt); this.#gate(dt);
     this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true);
-    if (this.env.group.visible) this.env.update(dt);
+    if (this.env.group.visible && !this.cinema.scene) this.env.update(dt);
     this.sound.update();
 
     if (!this.state.game) {
       this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt);
       this.stage.render(this.cssScene, this.camera, this.view.f, box?.on ? box.eyes : null);
     }
-    if (box?.on) box.draw(); else this.renderer.render(this.scene, this.camera);
+    if (box?.on) box.draw(); else if (this.cinema.scene) this.cinema.render(this.renderer, this.camera); else this.renderer.render(this.scene, this.camera);
     const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(box?.on ? [...(see ? this.hands.hands : []), box.gaze] : see ? this.hands.hands : [], this.view, !this.state.gameCapture, box?.on ? box.lens : null);
   }
 }

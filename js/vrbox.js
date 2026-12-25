@@ -244,7 +244,7 @@ export class VrBox {
   #settling(now) {
     if (this.turned) { this.since = now; return; } const left = Math.ceil(SETTLE_S - (now - this.since) / 1000), { sys } = this;
     if (left !== this.last) { this.last = left; if (left > 0) { this.msg.classList.add('show'); this.msg.firstChild.textContent = 'Encaixe o celular no óculos'; this.msg.lastChild.textContent = `Olhe para a frente. Começa em ${left}`; if (left < 4) sys.sound.play('tick'); } }
-    if (left > 0) return; this.settled = true; this.msg.classList.remove('show'); sys.recenter(true); this.bYaw = sys.front || 0; this.bPitch = clamp(sys.gyro.pitch, -1, 1); sys.dock.summon(); sys.sound.play('menuOpen');
+    if (left > 0) return; this.settled = true; this.msg.classList.remove('show'); sys.recenter(true); this.bYaw = sys.front || 0; this.bPitch = clamp(sys.gyro.pitch, -1, 1); if (!sys.state.theater) sys.dock.summon(); sys.sound.play('menuOpen');
     setTimeout(() => this.on && sys.hint(sys.settings.hands && sys.state.camera ? 'Pince com a mão ou deixe a mira parada num botão' : 'Deixe a mira parada num botão para clicar', 5200), 900);
   }
   /** Depois da interação: a mira fica na profundidade exata do que ela toca, senão o olho a vê dobrada. */
@@ -257,13 +257,13 @@ export class VrBox {
   }
 
   draw() {
-    const { sys } = this, { renderer: R, scene, camera } = sys, { W, H } = this._full, half = W / 2, cam = this.cam, u = this.warp.uniforms;
+    const { sys } = this, { renderer: R, camera, cinema } = sys, room = cinema.scene, scene = room || sys.scene, { W, H } = this._full, half = W / 2, cam = this.cam, u = this.warp.uniforms;
     this.boardStage.render(this.boardScene, camera, this.f, this.boardEyes);
     const hide = sys.stage.root.style.visibility; if (hide !== this._hide) { this._hide = hide; this.panes.right.style.visibility = hide; }
     const shadows = R.shadowMap.autoUpdate; R.setScissorTest(true);
     this.eyes.forEach((E, n) => {
       const [l, r, b, t] = E.b; cam.projectionMatrix.makePerspective(l * NEAR, r * NEAR, t * NEAR, b * NEAR, NEAR, FAR); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); cam.near = NEAR; cam.far = FAR;
-      cam.matrixWorld.copy(E.mat); cam.matrix.copy(E.mat); cam.matrixWorldInverse.copy(E.inv); cam.position.setFromMatrixPosition(E.mat);
+      cam.matrixWorld.copy(E.mat); if (room) cam.matrixWorld.premultiply(cinema.frame); cam.matrix.copy(cam.matrixWorld); if (room) cam.matrixWorldInverse.copy(cam.matrixWorld).invert(); else cam.matrixWorldInverse.copy(E.inv); cam.position.setFromMatrixPosition(cam.matrixWorld);
       R.setViewport(n * half, 0, half, H); R.setScissor(n * half, 0, half, H); R.render(scene, cam); R.shadowMap.autoUpdate = false;
     });
     R.shadowMap.autoUpdate = shadows; R.setScissorTest(false); R.setViewport(0, 0, W, H); R.copyFramebufferToTexture(this.shot);

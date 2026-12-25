@@ -43,6 +43,8 @@ const ICONS = {
   resize: '<path d="M14 4.800h5.200V10M10 19.200H4.800V14M19 5l-5.800 5.800M5 19l5.800-5.800"/>',
   heart: '<path d="M12 20S4 15.200 4 9.500A4.300 4.300 0 0112 7.300a4.300 4.300 0 018 2.200C20 15.200 12 20 12 20z"/>',
   curve: '<path d="M3.600 6.200c5.400 2 11.400 2 16.800 0v11.600c-5.400-2-11.400-2-16.800 0z"/>',
+  skip: '<path d="M5.400 5.800v12.400l9-6.200z"/><path d="M18.200 5.800v12.400"/>',
+  modes: '<rect x="3" y="3.600" width="8" height="7" rx="2"/><rect x="13.400" y="3.600" width="7.600" height="7" rx="2"/><rect x="3" y="13.400" width="18" height="7" rx="2"/>',
   cinema: '<rect x="2.800" y="5" width="18.400" height="11.600" rx="2"/><path d="M7.600 20h8.800"/>',
   wifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M6.200 13a8.600 8.600 0 0111.600 0M9.300 16.300a4 4 0 015.400 0"/><circle cx="12" cy="19.300" r=".6" fill="currentColor"/>',
   nowifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M9.300 16.300a4 4 0 015.400 0M4 4l16 16"/>',
@@ -105,7 +107,7 @@ const FILLED = {
   heartOn: '<path d="M12 20.600S3.400 15.500 3.400 9.500A4.900 4.900 0 0112 6.500a4.900 4.900 0 018.600 3C20.600 15.500 12 20.600 12 20.600z"/>',
 };
 /** Ícones de dois tons: a primeira forma ganha um preenchimento leve. Só os que têm corpo fechado. */
-const DUO = new Set('gyro camera audio mute home flame shorts star search gear heart curve cinema battery gun globe cube pen widgets vr eye trash lock fill mini mic apps hoop paw photo note world moon fruit ghost glove bowling dart golf drum piano clay planet fish ruler store palette tree keyboard clipboard key phone shift backspace warn sun calendar clock cpu user comment hand recenter'.split(' '));
+const DUO = new Set('gyro camera audio mute home flame shorts star search gear heart curve modes cinema battery gun globe cube pen widgets vr eye trash lock fill mini mic apps hoop paw photo note world moon fruit ghost glove bowling dart golf drum piano clay planet fish ruler store palette tree keyboard clipboard key phone shift backspace warn sun calendar clock cpu user comment hand recenter'.split(' '));
 export const icon = name => FILLED[name]
   ? `<svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true">${FILLED[name]}</svg>`
   : `<svg class="ic${DUO.has(name) ? ' duo' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -247,7 +249,7 @@ export class SpatialPanel {
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
     this.fill = damp(this.fill || 0, this.full ? 1 : 0, 7, dt); if (this.full) this.ful = this.full; const F = this.fill > .001 && this.ful, grow = F ? 1 + (F.scale - 1) * this.fill : 1, pitch = n.pitch - (F ? F.drop * this.fill : 0);     // full: { scale, drop }, o vídeo enchendo a tela
     if (this.pose) {                                               // o cinema decide direção e inclinação por conta própria
-      this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.pose); this.object.scale.setScalar(PX * n.scale); return;
+      this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.face || this.pose); this.object.scale.setScalar(PX * n.scale); return;
     }
     const cp = Math.cos(pitch);
     this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
@@ -509,7 +511,7 @@ export class WindowManager {
   /** Miniatura: sai do arco de janelas e acompanha o olhar num canto da vista. */
   setMini(win, on) {
     if (win.mini === on) return;
-    win.mini = on; win.moved = false; win.follow = null; win.el.classList.toggle('mini', on); win.panel.lambda = on ? 5 : 12;
+    win.mini = on; win.moved = false; win.follow = null; win.el.classList.toggle('mini', on); win.panel.lambda = on ? 5 : 12; if (!on) win.panel.place({ scale: 1 });
     win.applySize(on ? { w: MINI_W, h: MINI_W * 9 / 16 + 58 } : null);
     if (!on) { this.makeRoom(win); this.bringToCenter(win); } else { if (this.focused === win) { this.focused = null; win.el.classList.remove('focus'); } this.arrange(); }
     this.changed();
@@ -693,7 +695,7 @@ export class InteractionManager {
 
   #click(p, t) {
     if (!t?.isConnected) return;
-    if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true })); return; }
+    if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true, detail: { x: p.sx ?? p.x, y: p.sy ?? p.y } })); return; }
     if (this.sys.box.on && t.closest('a[href]')) { this.sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); return; }
     if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O celular só libera este campo com um toque real na tela.', 'phone'); return; }
     if (t.matches(TAPPABLE)) { this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click'); if (!this.sys.box.on) buzz(9); }

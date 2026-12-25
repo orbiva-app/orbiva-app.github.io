@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 
 export const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
-const PLATE = '.panel, .dock-seg, .vk-seg, .win-bar';          // partes de um painel que têm inclinação própria
+const PLATE = '.panel, .dock-seg, .vk-seg, .win-bar, .theater .qt-bar, .theater .qt-pop, .theater .qt-end, .theater .qt-resume';          // partes de um painel que têm inclinação ou escala própria
 const COVER = '.qt-pop, .qt-err, [data-cover]';                // cobrem o que está embaixo
 const SOLID = '.panel, .dock-seg, .vk-seg';
 const ALL = [TAPPABLE, PLATE, COVER, 'iframe', '.scroll', '.scroll-x'].join(', ');
@@ -16,7 +16,8 @@ const FLAT = '#sheets, #toasts, #native-sheet, #tour, #home-btn, #cine-tip, #are
 const FRESH_MS = 140;
 
 const clipping = new WeakMap(), maps = new WeakMap();
-const clips = e => { let v = clipping.get(e); if (v === undefined) { const s = getComputedStyle(e); clipping.set(e, v = s.overflowX !== 'visible' || s.overflowY !== 'visible'); } return v; };
+const clips = e => { if (e.classList.contains('qt-main')) return !e.closest('.theater');      // no cinema, os botões passam da borda da tela
+  let v = clipping.get(e); if (v === undefined) { const s = getComputedStyle(e); clipping.set(e, v = s.overflowX !== 'visible' || s.overflowY !== 'visible'); } return v; };
 
 /** Leiaute de um painel: retângulo de cada parte tocável, relativo à sua placa. */
 function measure(root) {
