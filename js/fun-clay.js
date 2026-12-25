@@ -9,7 +9,7 @@ const PAINT = ['#d98a5b', '#f4efe6', '#e2413f', '#ffb52e', '#3fae5a', '#2f86e8',
 const pack = a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); }, unpack = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
 export class Clay extends Play {
-  constructor(sys) { super(sys, { id: 'clay', title: 'Escultor 3D', icon: 'clay', color: 'g-orange', room: false, plain: true, verb: 'Nova escultura', tips: [['Moldar', 'Pince em cima da argila e mova a mão. Escolha a ferramenta embaixo.'], ['Girar', 'Pince fora da argila e arraste. O torno gira sozinho.'], ['Guardar', 'Toque em Guardar para achar a escultura aqui depois.']] }); this.tool = 'pull'; this.paint = PAINT[2]; this.size = .045; }
+  constructor(sys) { super(sys, { id: 'clay', title: 'Escultor 3D', icon: 'clay', color: 'g-orange', room: false, plain: true, verb: 'Nova escultura', tips: [['Moldar', 'Pince em cima da argila e mova a mão. Escolha a ferramenta embaixo.'], ['Girar', 'Pince fora da argila e arraste. O torno gira sozinho.'], ['Guardar', 'Escolha Guardar para achar a escultura aqui depois.']] }); this.tool = 'pull'; this.paint = PAINT[2]; this.size = .045; }
   options() {
     const all = store.get(KEY, []); if (!all.length) return [];
     return [h('div', { class: 'sheet-row', style: { flexWrap: 'wrap' } }, all.map((s, i) => h('span', { style: { display: 'inline-flex', gap: '4px' } }, h('button', { class: 'pill', text: s.name, on: { click: () => { this.load = s; this.start(); } } }), iconButton('close', `Apagar ${s.name}`, () => { const L = store.get(KEY, []); L.splice(i, 1); store.set(KEY, L); this.menu(); }))))];

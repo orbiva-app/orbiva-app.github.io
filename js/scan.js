@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { h, icon, iconButton, segmented } from './window-manager.js';
 import { art } from './app-icons.js';
 import { GRID } from './space.js';
+import { openSheet } from './cards.js';
 
 const { clamp } = THREE.MathUtils, D2R = Math.PI / 180;
 const memo = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* bloqueado */ } }, del(k) { try { localStorage.removeItem(k); } catch { /* bloqueado */ } } };
@@ -20,11 +21,13 @@ const CLASSES = [['floor', 'Chão', 0x35e0a1], ['wall', 'Paredes', 0x4aa3ff], ['
 /** Quando vale tirar outra foto: giro, passo (m) e o quanto a câmera pode estar se mexendo (rad/s). */
 const PACE = { normal: { ang: 6.5, step: .11, still: .75 }, fine: { ang: 4.5, step: .07, still: .5 } };
 const MODES = { normal: ['Normal', 'Rápido. Paredes, teto e móveis, com detalhe de 5 cm.'], fine: ['Avançado', 'Para lugares cheios de objetos: detalhe de 3 cm, fotos maiores e uma segunda passada no fim. Demora mais.'] };
+const AUTO_S = 9;                                               // segundos sem nada novo até a sala fechar sozinha
 const SECT = 24, BANDS = [[-38, .35], [-5, .5], [24, .15]];
 
 export class RoomScan {
   constructor(sys) { this.sys = sys; this.stage = 'off'; this.mode = memo.get('hz.scan') === 'fine' ? 'fine' : 'normal'; }
   get fine() { return this.mode === 'fine'; }
+  get active() { return this.stage !== 'off'; }
 
   /* ---- entrada ---- */
   open() {
@@ -34,7 +37,7 @@ export class RoomScan {
     if (!sys.gyro.active) return sys.toast('Sensor necessário', 'O escaneamento usa o sensor de movimento do celular, que não está ativo.', 'gyro');
     sys.setTheater(null); this.#intro();
   }
-  #sheet(card) { this.sheet?.remove(); this.sheet = null; if (card) { this.sheet = h('div', { class: 'sheet' }, card); document.getElementById('sheets').append(this.sheet); } }
+  #sheet(card) { this.sheet?.close(); this.sheet = card ? openSheet(card) : null; }
   async #intro() {
     const { sys } = this, { space } = sys; await space.ready;
     const old = space.room || space.stored?.room, tip = (n, t, b) => h('div', {}, h('i', { text: n }), h('b', { text: t }), b);
@@ -68,12 +71,12 @@ export class RoomScan {
     if (this.stage === 'off') {
       this.back = sys.state.mode; sys.keyboard.close(); sys.dock.hide(); sys.setMode('mr');
       this.prevWorld = sys.worldApp; sys.worldApp = null; sys.state.game = true;
-      document.getElementById('spatial').style.visibility = 'hidden'; document.getElementById('hud').classList.add('gaming');
-      sys.hands.setEnabled(false); this.#build(); this.#hud();
+      sys.cards.only(true); document.getElementById('hud').classList.add('gaming');
+      sys.hands.setRest(160); this.#build(); this.#hud();          // as mãos quase param, para a IA de profundidade correr; só a palma aberta interessa agora
       this.tick = (dt, now) => this.#update(dt, now); sys.updaters.add(this.tick);
       this.#depth();
     }
-    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0, firm: 0, spot: null, polish: null, closing: false, lensK: 0, lensDone: false });
+    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, calmT: 0, seen: 0, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0, firm: 0, spot: null, polish: null, closing: false, lensK: 0, lensDone: false });
     this.mesh.visible = false; this.points.visible = true; this.mesh.material.uniforms.uFade.value = 1; this.#chips(null); this.done.hidden = true; this.skip.hidden = true; this.guide.hidden = false;
     space.acquire('scan', { fresh: true }); space.cloudOn = true; space.oncloud = c => this.#cloud(c);
     space.worker?.postMessage({ type: 'floor', on: true });
@@ -85,11 +88,19 @@ export class RoomScan {
     this.stage = 'off'; space.cloudOn = false; space.oncloud = space.onlost = null; space.want = null;
     sys.updaters.delete(this.tick); this.hud.hidden = true; this.hud.replaceChildren(); this.root.removeFromParent(); this.root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
     this.worker?.terminate(); this.worker = null; this.ready = false;
-    sys.hands.setEnabled(sys.settings.hands); sys.state.game = false; sys.worldApp = this.prevWorld || null;
-    document.getElementById('spatial').style.visibility = ''; document.getElementById('hud').classList.remove('gaming');
+    this.#sheet(null); sys.hands.setRest(false); sys.state.game = false; sys.worldApp = this.prevWorld || null;
+    sys.cards.only(false); document.getElementById('hud').classList.remove('gaming');
     space.release('scan'); sys.recenter(true); if (this.back === 'vr') sys.setMode('vr'); sys.dock.summon();
   }
   cancel() { this.sys.sound.play('close'); this.#end(); }
+  /** Palma aberta durante o escaneamento: as escolhas aparecem no espaço, e a mão volta a ser rápida enquanto a folha está ali. */
+  menu() {
+    const { sys } = this; if ((this.stage !== 'floor' && this.stage !== 'sweep') || this.sheet) return;
+    const go = fn => () => { this.#sheet(null); sys.hands.setRest(160); fn?.(); }, b = (text, cls, fn) => h('button', { class: 'btn ' + cls, text, on: { click: go(fn) } }); sys.hands.setRest(false); sys.sound.play('open');
+    this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Escaneamento' }, h('header', {}, h('span', { class: 'app-ic g-green', html: art('scan') }), h('h2', { text: 'Escaneando a sala' })),
+      h('p', { text: 'O que já apareceu continua guardado. Quando nada novo surgir, a sala fecha sozinha.' }), b('Continuar', 'primary big'),
+      h('div', { class: 'sheet-row' }, this.stage === 'floor' ? b('Pular o chão', '', () => this.#sweep()) : this.done.hidden ? null : b('Concluir agora', '', () => this.finish()), b('Sair sem salvar', 'danger', () => this.cancel()))));
+  }
 
   /* ---- IA de profundidade ---- */
   #depth() {
@@ -240,7 +251,15 @@ export class RoomScan {
     else if (this.moved < .28) this.#say('Agora dê um passo para o lado', 'Devagar, com a câmera ainda no chão', 'side');
     else this.#say('Medindo a escala', 'Continue mostrando o chão');
     this.guide.classList.toggle('go', down && ok); this.skip.hidden = this.t < 14;
-    if (ok && down && this.moved > .28 && (I.floor || 0) >= 16 && this.t > 2) this.#sweep();
+    if ((ok && down && this.moved > .28 && (I.floor || 0) >= 16 && this.t > 2) || (ok && this.t > 26)) this.#sweep();      // chão difícil: segue sozinho, sem ninguém tocar em Pular
+  }
+  /** Ninguém precisa tocar em Concluir: quando já se viu o bastante e nada novo aparece, a sala fecha sozinha. */
+  #auto() {
+    const got = (this.cov || 0) + (this.firm || 0) * .5, ok = !this.done.hidden && this.pct > (this.fine ? .8 : .78) && this.moved > .5 && this.sys.space.tracking && !this.closing;
+    if (!ok || got > this.seen + .012) { this.seen = Math.max(this.seen, got); this.calmT = ok ? 0 : Math.max(0, this.calmT - .25); }
+    else this.calmT += .25;                                       // chamado quatro vezes por segundo
+    const left = Math.ceil(AUTO_S - this.calmT); if (this.calmT > 2 && left > 0) { this.#say('Sala mapeada', `Concluindo em ${left}. Mostre algo novo para continuar`); return true; }
+    if (left <= 0) { this.finish(); return true; } return false;
   }
   #sweepGuide(I) {
     const { space, gyro } = this.sys; if (space.omega > 1.05) this.slowT = this.t + 1; this.done.hidden = !(this.steps >= 5 && this.pct > .3 && this.latest);
@@ -248,6 +267,7 @@ export class RoomScan {
     if (!this.ready) return this.#say('Olhe em volta devagar', 'A sala começa a aparecer assim que a IA estiver pronta');
     if (this.closing) return this.#say('Encaixando a volta', 'Segure firme um instante');
     if (this.t < this.slowT) return this.#say('Mais devagar', 'Movimentos rápidos borram a imagem');
+    if (this.#auto()) return;
     if (this.missed > 3) return this.#say('Afaste-se um pouco', 'Mostre também o chão ou a quina entre a parede e o chão');
     if (I.tried > 20 && I.inliers < 16) return this.#say('Pouco detalhe aqui', 'Acenda a luz ou mostre um móvel junto');
     if (this.fine && this.spot && this.cov > .72 && this.pct < .82) {      // o que falta agora é ver de perto
@@ -255,7 +275,7 @@ export class RoomScan {
       if (out) { const yaw = Math.atan2(-(this.spot.x - this.sys.camera.position.x), -(this.spot.z - this.sys.camera.position.z)), a = Math.atan2(Math.sin(yaw - gyro.yaw), Math.cos(yaw - gyro.yaw)); return this.#say('Falta ver um canto melhor', 'Siga a seta até o alvo', a > 0 ? 'left' : 'right'); }
       return d > 1.25 ? this.#say('Chegue perto do alvo', 'Mostre os objetos de uns 80 cm', v) : this.#say('Mostre dos dois lados', 'Passe a câmera devagar em volta dos objetos', v || 'side');
     }
-    if (this.pct > .8) return this.moved < .8 ? this.#say('Agora ande pela sala', 'Mostre atrás dos móveis e os cantos') : this.#say('Sala mapeada', 'Mostre o que faltar ou toque em Concluir');
+    if (this.pct > .8) return this.moved < .8 ? this.#say('Agora ande pela sala', 'Mostre atrás dos móveis e os cantos') : this.#say('Sala mapeada', 'Mostre o que faltar, ou segure firme para concluir');
     // Aponta para o trecho vazio mais próximo.
     const cur = gyro.yaw, near = (b, lim) => { let best = 9; for (let s = 0; s < SECT; s++) if (this.cover[b * SECT + s] < .5) { let d = s / SECT * Math.PI * 2 - cur; d = Math.atan2(Math.sin(d), Math.cos(d)); if (Math.abs(d) < Math.abs(best)) best = d; } return Math.abs(best) < lim ? best : null; };
     // Mantém o sentido em que a pessoa já vem girando, para a seta não ficar trocando de lado.

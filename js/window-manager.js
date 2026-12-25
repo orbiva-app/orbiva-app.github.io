@@ -43,6 +43,9 @@ const ICONS = {
   resize: '<path d="M14 4.800h5.200V10M10 19.200H4.800V14M19 5l-5.800 5.800M5 19l5.800-5.800"/>',
   heart: '<path d="M12 20S4 15.200 4 9.500A4.300 4.300 0 0112 7.300a4.300 4.300 0 018 2.200C20 15.200 12 20 12 20z"/>',
   curve: '<path d="M3.600 6.200c5.400 2 11.400 2 16.800 0v11.600c-5.400-2-11.400-2-16.800 0z"/>',
+  prev: '<path d="M18.600 5.800v12.400l-9-6.200z"/><path d="M5.800 5.800v12.400"/>',
+  info: '<circle cx="12" cy="12" r="8.600"/><path d="M12 11.200v5.200M12 7.700v.1"/>',
+  cc: '<rect x="3.200" y="5.400" width="17.600" height="13.200" rx="3"/><path d="M10.600 10.600a2 2 0 100 2.800M16.900 10.600a2 2 0 100 2.800"/>',
   skip: '<path d="M5.400 5.800v12.400l9-6.200z"/><path d="M18.200 5.800v12.400"/>',
   modes: '<rect x="3" y="3.600" width="8" height="7" rx="2"/><rect x="13.400" y="3.600" width="7.600" height="7" rx="2"/><rect x="3" y="13.400" width="18" height="7" rx="2"/>',
   cinema: '<rect x="2.800" y="5" width="18.400" height="11.600" rx="2"/><path d="M7.600 20h8.800"/>',
@@ -249,7 +252,7 @@ export class SpatialPanel {
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
     this.fill = damp(this.fill || 0, this.full ? 1 : 0, 7, dt); if (this.full) this.ful = this.full; const F = this.fill > .001 && this.ful, grow = F ? 1 + (F.scale - 1) * this.fill : 1, pitch = n.pitch - (F ? F.drop * this.fill : 0);     // full: { scale, drop }, o vídeo enchendo a tela
     if (this.pose) {                                               // o cinema decide direção e inclinação por conta própria
-      this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.face || this.pose); this.object.scale.setScalar(PX * n.scale); return;
+      this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.face || this.pose); this.object.scale.setScalar(PX * n.scale * (this.size || 1)); return;
     }
     const cp = Math.cos(pitch);
     this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
@@ -531,6 +534,7 @@ export class WindowManager {
 /* ------------------------------------------------------------------ interação */
 
 const HAND_REACH = 34, HAND_STICK = 11, FINGER_REACH = 14;       // tolerância em volta de cada botão, em pixels da tela
+const PALM_PAUSE_S = 1.1;                                       // palma parada até pausar um jogo
 const DWELL_S = 1.1, GAZE_S = 1.35, MINI_W = 440;
 
 export class InteractionManager {
@@ -552,7 +556,11 @@ export class InteractionManager {
       const events = hand.events.splice(0);
       for (let i = events.length - 1; i >= 0; i--) if (this.sys.tour?.handEvent(events[i], hand)) events.splice(i, 1);
       if (state.gameCapture && hand.gaze) { hand.pointing = true; events.length = 0; if (hand.visible) this.#hover(p, hand, dt); else this.#setHover(p, p.over = null); continue; }
-      if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; this.sys.arena?.handEvents(hand, events); continue; }
+      // No filme as mãos descansam: uma pinça ou a palma aberta chamam os botões de volta.
+      if (this.sys.cinema?.locked && !this.sys.cards.top) { hand.pointing = false; hand.hold = 0; if (events.includes('pinchstart') || events.includes('palm')) this.sys.cinema.wake(); continue; }
+      // Escaneando a sala, só a palma aberta fala: ela abre as escolhas.
+      if (this.sys.scan?.active && !this.sys.cards.top) { this.#setHover(p, null); hand.pointing = false; hand.hold = 0; if (events.includes('palm')) this.sys.scan.menu(); continue; }
+      if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; if (!this.#gameHand(p, hand, events)) this.sys.arena?.handEvents(hand, events); continue; }
       hand.pointing = true;
       if (hand.visible) this.#hover(p, hand, dt); else p.over = null;
       for (const ev of events) {
@@ -571,6 +579,23 @@ export class InteractionManager {
       else if (ev === 'doubletap') this.sys.toggleMode();
     }
     this.#inertia(dt);
+  }
+
+  /**
+   * Num jogo a mão pertence a ele, menos em dois gestos: a palma aberta e parada pausa, e uma pinça em cima de um
+   * botão do placar aperta o botão. Devolve true quando a mão foi usada aqui.
+   */
+  #gameHand(p, hand, events) {
+    const { sys } = this, { arena } = sys; if (!arena || !hand.visible) { p.near?.classList.remove('near'); p.near = null; return false; }
+    const k = arena.holding?.(hand) ? 0 : clamp((hand.palmTime - .3) / PALM_PAUSE_S, 0, 1), hud = this.hudEl ??= document.getElementById('arena-hud');
+    if (k !== p.palm) { p.palm = k; hud.style.setProperty('--palm', Math.max(this.ptr.left.palm || 0, this.ptr.right.palm || 0).toFixed(2)); }
+    if (k >= 1 && !p.paused) { p.paused = true; hand.palmLatched = true; p.palm = 0; hud.style.setProperty('--palm', 0); arena.pause(); return true; } if (!hand.palmTime) p.paused = false;
+    if (arena.bars) return false;                                     // estes já cuidam dos próprios botões
+    const s = hand.shown, U = Math.max(sys.view.W, sys.view.H), q = sys.toScreen((s[12] + s[24]) / 2 * U, (s[13] + s[25]) / 2 * U); let best = null, bd = sys.box.on ? 9 : 18;
+    for (const b of hud.querySelectorAll('button')) { const r = b.getBoundingClientRect(); if (!r.width) continue; const d = Math.hypot(Math.max(r.left - q.x, 0, q.x - r.right), Math.max(r.top - q.y, 0, q.y - r.bottom)); if (d < bd) { bd = d; best = b; } }
+    if (best !== p.near) { p.near?.classList.remove('near'); best?.classList.add('near'); p.near = best; }
+    if (!best || !events.includes('pinchstart')) return false;
+    best.classList.remove('near'); p.near = null; best.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); best.click(); sys.sound.play('click'); return true;
   }
 
   /** Alguma mão está com a mira sobre este elemento? */
@@ -600,7 +625,7 @@ export class InteractionManager {
       this.#setHover(p, tap); p.over = el;
       const panel = el?.closest?.('#spatial');
       hand.snap = tap && !tap.matches('[data-drag]') ? snap : null;
-      hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
+      hand.hitDist = panel ? this.sys.wm.R * (el.closest('.card3d') ? .79 : .97) : 2;
       if (!el) { this.sys.rayFrom(p.x, p.y, p.ray); const d = this.sys.worldApp?.hover?.(p); if (d) hand.hitDist = d; }
     }
     this.#dwell(p, hand, dt);
@@ -609,6 +634,8 @@ export class InteractionManager {
   #dwell(p, hand, dt) {
     if (!(this.sys.settings.dwell || (hand.gaze && this.sys.settings.boxGaze)) || !p.hover || p.hover.matches('[data-drag]')) { p.dwell = 0; hand.hold = 0; return; }
     if (p.dwell < 0) return;
+    // Uma folha abre bem no meio do olhar: o botão que caiu ali só conta depois que a cabeça se mexe.
+    const card = this.sys.cards.top; if (hand.gaze && card && !card.awake) { const d = new THREE.Vector3(0, 0, -1).applyQuaternion(this.sys.camera.quaternion); card.look ??= d; if (card.look.angleTo(d) > .07) card.awake = true; else { p.dwell = 0; hand.hold = 0; return; } }
     const full = hand.gaze ? GAZE_S : DWELL_S; p.dwell = (p.dwell || 0) + dt; hand.hold = clamp((p.dwell - .3) / (full - .3), 0, 1);
     if (p.dwell >= full) { p.dwell = -1; hand.hold = 0; this.#click(p, p.hover); }
   }
@@ -697,7 +724,7 @@ export class InteractionManager {
     if (!t?.isConnected) return;
     if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true, detail: { x: p.sx ?? p.x, y: p.sy ?? p.y } })); return; }
     if (this.sys.box.on && t.closest('a[href]')) { this.sys.toast('Isso abre em outra página', 'Sairia do VR Box. Abra depois, com o celular na mão.', 'external'); return; }
-    if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O celular só libera este campo com um toque real na tela.', 'phone'); return; }
+    const real = t.closest('[data-touch-only]'); if (real) { this.sys.toast('Aqui o celular pede o dedo', real.dataset.touchOnly || 'O celular só libera isto com um toque real na tela.', 'phone'); return; }
     if (t.matches(TAPPABLE)) { this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click'); if (!this.sys.box.on) buzz(9); }
     if (p.hand) p.hand.ping = 1;
     t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: p.sx ?? p.x, clientY: p.sy ?? p.y }));
@@ -725,7 +752,7 @@ export class InteractionManager {
     };
     document.addEventListener('pointerdown', e => {
       clearTimeout(t?.timer); t = null;
-      if (!e.isPrimary || e.button !== 0 || this.sys.state.game || !e.target.closest?.('#spatial')) return;
+      if (!e.isPrimary || e.button !== 0 || (this.sys.state.game && !this.sys.cards.top) || !e.target.closest?.('#spatial')) return;
       const { tap } = pickAt(this.sys, e.clientX, e.clientY, { reach: FINGER_REACH, touch: true });
       if (tap && !tap.closest('[data-drag]')) t = { tap, id: e.pointerId, x: e.clientX, y: e.clientY, up: 0, timer: 0 };
     }, true);
@@ -764,7 +791,7 @@ export class InteractionManager {
       touches.set(e.pointerId, p);
       try { canvas.setPointerCapture(e.pointerId); } catch { /* sem captura */ }
       sys.rayFrom(p.x, p.y, p.ray);
-      p.world = e.button === 0 && !!sys.worldApp?.down(p);
+      p.world = e.button === 0 && !sys.cards.top && !!sys.worldApp?.down(p);
       if (touches.size === 2 && !p.world) {
         const [a, b] = [...touches.values()], w = sys.wm.focused;
         if (w && !a.world) pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: w.panel.goal.dist, w };

@@ -22,6 +22,7 @@ import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
 import { Tour, TOUR_VERSION } from './tour.js';
 import { Cinema } from './cinema.js';
+import { Cards } from './cards.js';
 import { applySkin } from './skins.js';
 import { VrBox, BOX_DEFAULTS } from './vrbox.js';
 
@@ -374,7 +375,7 @@ class HorizonSystem {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, stencil: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0, 0);
     this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
-    this.stage = new Stage($('spatial')); this.box = new VrBox(this);
+    this.stage = new Stage($('spatial')); this.cards = new Cards(this); this.box = new VrBox(this);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
@@ -447,13 +448,14 @@ class HorizonSystem {
     this.door = new Gate(this); this.door.start(); this.install = new Install(); this.install.offer();
     // O mundo escolhido já fica pronto enquanto a pessoa lê: no clarão ele aparece inteiro.
     this.worldReady = new Promise(r => setTimeout(r, 1200)).then(() => (this.settings.world === 'home' ? this.renderer.compileAsync(this.scene, this.camera) : this.setWorld(this.settings.world, { enter: false }))).catch(() => {});
+    setTimeout(() => this.apps.questub.prepare(), 1500);             // o player já fica pronto: o toque de entrar libera o som dos vídeos
     const btn = $('enter-btn'), vb = h('button', { class: 'bt-install bt-box', html: icon('vr'), on: { click: () => { this.wantBox = true; btn.click(); } } }, 'Usar no VR Box'); $('boot-install').append(vb);
     btn.addEventListener('click', () => {
       btn.disabled = true; btn.firstElementChild.textContent = 'Preparando…'; this.install.entering = true; this.install.close();
       // As três permissões partem do mesmo toque, sem await no meio: o iOS exige.
       const gyro = GyroscopeController.requestPermission();
       const camera = this.openCamera();
-      const audio = this.sound.unlock();
+      const audio = this.sound.unlock(); this.apps.questub.unlock();
       goFull(); this.#enter(gyro, camera, audio);
     });
     heard('back', () => this.back());
@@ -482,7 +484,7 @@ class HorizonSystem {
    * Voltar do Android, no app: fecha o que estiver por cima, uma coisa de cada vez. Num jogo, pausa e depois sai. Sem nada aberto, o segundo toque sai.
    */
   back() {
-    const card = $('sheets').lastElementChild, scan = document.querySelector('#scan-hud:not([hidden]) > .icon-btn'), top = this.wm.visible.find(w => !w.mini);
+    const card = this.cards.top?.el, scan = document.querySelector('#scan-hud:not([hidden]) > .icon-btn'), top = this.wm.visible.find(w => !w.mini);
     if (document.body.classList.contains('booting')) { if (this.install.el) this.install.close(); else send('exit'); }
     else if (this.box.on) this.box.exit();
     else if (this.arena) this.arena.state === 'playing' ? this.arena.pause() : this.arena.exit();
@@ -773,7 +775,7 @@ class HorizonSystem {
 
   /* ---- menu, recentrar, avisos ---- */
   toggleMenu() {
-    if (this.tour.active || (this.box.on && !this.box.settled)) return;
+    if (this.tour.active || this.state.game || this.cards.top || (this.box.on && !this.box.settled)) return;
     if (this.dock.isOpen) { this.dock.hide(); this.sound.play('menuClose'); }
     else { this.dock.summon(); this.sound.play('menuOpen'); }
   }
@@ -815,9 +817,12 @@ class HorizonSystem {
   /** Arraste na tela. Com o mundo preso à sala, gira só as janelas. */
   look(dYaw, dPitch) { if (this.gyro.active && this.space.anchored) this.turnPanels(dYaw); else this.gyro.addLook(dYaw, dPitch); }
   turnPanels(d) { this.wm.turn(d); for (const p of [this.dock?.panel, this.keyboard?.panel]) if (p) { p.goal.yaw += d; p.now.yaw += d; } if (this.dock) this.dock.yaw = (this.dock.yaw ?? 0) + d; }
-  /** Dentro do óculos ninguém alcança a tela: as frases que falam do dedo nela saem dos avisos e das dicas. */
+  get scan() { return this.apps?.scan; }
+  /** As mãos já respondem? Enquanto não, o dedo na tela é a saída, e os textos falam dele. */
+  get handy() { return this.box.on || (this.settings.hands && this.state.camera && !!this.handState?.ready); }
+  /** Com as mãos funcionando, ou dentro do óculos, as frases que falam do dedo na tela saem dos avisos e das dicas. */
   words(t) {
-    if (!this.box.on || !t) return t; const all = t.match(/[^.!?]+[.!?]*\s*/g) || [t], fit = all.filter(s => !/(com o|o|um|dois) dedos? (na tela|também|toca|move)|com o dedo|toque na tela|risque a tela|tela do celular|celular apoiado/i.test(s));
+    if (!this.handy || !t) return t; const all = t.match(/[^.!?]+[.!?]*\s*/g) || [t], fit = all.filter(s => !/(com o|o|um|dois) dedos? (na tela|também|toca|move)|com o dedo|toque na tela|risque a tela|tela do celular|celular apoiado/i.test(s));
     return fit.length ? fit.join('').trim() : t;
   }
   hint(text, ms = 4000) {
@@ -883,12 +888,10 @@ class HorizonSystem {
     if (this.env.group.visible && !this.cinema.scene) this.env.update(dt);
     this.sound.update();
 
-    if (!this.state.game) {
-      this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt);
-      this.stage.render(this.cssScene, this.camera, this.view.f, box?.on ? box.eyes : null);
-    }
+    if (!this.state.game) { this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt); }
+    this.cards.update(dt); if (!this.state.game || this.cards.busy) this.stage.render(this.cssScene, this.camera, this.view.f, box?.on ? box.eyes : null);
     if (box?.on) box.draw(); else if (this.cinema.scene) this.cinema.render(this.renderer, this.camera); else this.renderer.render(this.scene, this.camera);
-    const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(box?.on ? [...(see ? this.hands.hands : []), box.gaze] : see ? this.hands.hands : [], this.view, !this.state.gameCapture, box?.on ? box.lens : null);
+    const see = (!this.state.gameCapture || this.arena?.showHands) && ((!this.cinema.locked && !this.scan?.active) || !!this.cards.top); this.handRenderer.render(box?.on ? [...(see ? this.hands.hands : []), box.gaze] : see ? this.hands.hands : [], this.view, !this.state.gameCapture, box?.on ? box.lens : null);
   }
 }
 

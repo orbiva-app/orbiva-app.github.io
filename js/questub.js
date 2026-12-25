@@ -1,9 +1,12 @@
 /**
  * questub.js: o aplicativo de vídeos.
  *
- *   navegar    destaque que passa sozinho, "Continuar assistindo", categorias e lista infinita
- *   assistir   o vídeo inteiro é um botão: meio pausa, lados voltam e avançam 10 s
- *   folhas     Modos, Curvatura, Formato, Imagem, Som e Ajustes abrem por cima, com botões grandes
+ *   navegar    menu à esquerda, busca por voz ou teclado, destaque, "Continuar assistindo", categorias e lista infinita
+ *   assistir   três painéis em volta da pessoa: a descrição, o vídeo no meio e o que vem a seguir. O controle fica solto,
+ *              na frente e embaixo. Mirar num painel do lado traz ele para o meio; o vídeo inteiro também é um botão
+ *   no canto   voltar para a lista não para o vídeo: ele continua pequeno, por cima dela
+ *   folhas     Modos, Curvatura, Formato, Imagem, Som e Ajustes abrem por cima do vídeo, com botões grandes
+ *   ambiente   a sala escurece enquanto o vídeo toca, ou fica como a pessoa preferir
  *   memória    cada vídeo guarda onde parou e continua dali
  *
  * A conversa com o YouTube fica em youtube.js; as opções de tela, em video-modes.js; o cinema, em cinema.js.
@@ -20,6 +23,8 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 /** Tempo sem a mão na janela até os botões do vídeo sumirem. */
 const IDLE_MS = 6000, HERO_MS = 7000, NEXT_S = 6;
 const NAV = [['home', 'home', 'Início'], ['trending', 'flame', 'Em Alta'], ['shorts', 'shorts', 'Shorts'], ['subs', 'star', 'Salvos'], ['history', 'history', 'Histórico']];
+const ENVS = [['auto', 'Automático', 'Escurece enquanto o vídeo toca'], ['dark', 'Escuro', 'A sala some quase toda'], ['light', 'Claro', 'Um fundo branco e suave'], ['room', 'Sua sala', 'Nada na frente dela']];
+const DECK = 146, DECK_UP = 204, SIDE = 304, GAP = 14;           // alturas do controle (deitado, em pé), largura das abas e folga
 const TABS = [['place', 'Modos'], ['curve', 'Curvatura'], ['shape', 'Formato'], ['look', 'Imagem']];
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const calm = () => still.matches || document.documentElement.classList.contains('lite');
@@ -34,29 +39,31 @@ export class Questub {
     this.queue = store.get('qt.queue', []);                            // próximos vídeos, na ordem
     this.spots = store.get('qt.pos', {});                              // onde cada vídeo parou: id → [segundo, duração, quando]
     this.asked4 = store.get('qt.searches', []);                        // últimas buscas
-    this.prefs = { curve: .5, quality: 'auto', volume: 1, rate: 1, auto: false, shape: 'auto', look: 'natural', aura: true, ...store.get('qt.prefs', {}) };
+    this.prefs = { curve: .5, quality: 'auto', volume: 1, rate: 1, auto: false, shape: 'auto', look: 'natural', aura: true, env: 'auto', cc: false, ...store.get('qt.prefs', {}) };
     this.bend = this.prefs.curve; this.light = new VideoLight();
     this.feeds = new Map();
     this.noChart = new Set(store.get('qt.noChart', [], sessionStorage));   // categorias sem ranking no Brasil
   }
+  /** O vídeo está na frente? No canto da lista, não. */
+  get watching() { return !!this.video && !this.corner; }
   savePrefs() { store.set('qt.prefs', this.prefs); }
   second() { return new SecondPlayer(this); }
 
   /* ---- som liberado antes do óculos ---- */
   /**
    * O iPhone só deixa um player ter som se ele for ligado dentro de um toque, e guarda essa licença enquanto o player existir.
-   * No VR Box não há toque. Então a janela é montada antes, escondida, com um vídeo mudo tocando; o botão Começar liga o som
-   * dela por um instante (unlock), e lá dentro o Questub usa sempre esse mesmo player.
+   * O único toque de quem usa só as mãos é o de entrar. Então a janela é montada antes, escondida, com um vídeo mudo parado; o
+   * botão de entrar liga o som dela por um instante (unlock), e daí em diante o Questub usa sempre esse mesmo player.
    */
   prepare() {
-    if (this.yt || this.win) return; loadYT().then(YT => { if (this.yt || this.win) return; this.shell ??= this.#shell(); requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.yt && this.shell) this.#engine(YT, (this.history[0] || DEMO[0]).id); })); }, () => {});
+    if (this.yt || this.win) return; loadYT().then(YT => { if (this.yt || this.win) return; this.shell ??= this.#shell(); requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.yt && this.shell) this.#engine(YT, DEMO[0].id); })); }, () => {});      // este começa em silêncio: nada escapa quando o som é liberado
   }
   /** Precisa rodar dentro de um toque: o pedido chega ao player ainda valendo como toque. */
   unlock() {
-    const p = this.yt; if (!p?.unMute || this.soundOk) return; const idle = !this.video, PAUSED = 2; p.unMute(); p.setVolume(this.prefs.volume * 100); if (idle || this.playing || this.needStart) p.playVideo();
+    const p = this.yt; if (!p?.unMute || this.soundOk) return; const idle = !this.video, PAUSED = 2; this.opening = true; p.unMute(); p.setVolume(this.prefs.volume * 100); if (idle || this.playing || this.needStart) p.playVideo();
     this.needTap = this.asked = false; this.soundTip.hidden = true; clearTimeout(this.lockT);
     this.lockT = setTimeout(() => {
-      if (this.yt !== p) return; this.soundOk = !p.isMuted?.() && (idle || p.getPlayerState() !== PAUSED) ? true : undefined;
+      this.opening = false; if (this.yt !== p) return; this.soundOk = !p.isMuted?.() && (idle || p.getPlayerState() !== PAUSED) ? true : undefined;
       if (idle && !this.video) p.pauseVideo(); else if (!this.soundOk && this.video) { p.mute(); p.playVideo(); this.#askSound(); }
     }, 420);
   }
@@ -83,44 +90,41 @@ export class Questub {
   /* ---- tela da chave: folha 2D com <input> nativo, fora do espaço 3D ---- */
   setup() {
     if (this.sheet) return; const box = this.sys.box.on;
-    const input = h('input', { type: 'text', id: 'qt-key', placeholder: 'AIza…', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', data: { touchOnly: '' } });
-    input.value = this.api.key;
     const msg = h('p', { class: 'sheet-msg', role: 'status' });
     const say = (t, cls = '') => { msg.textContent = t; msg.className = 'sheet-msg ' + cls; };
     const close = () => { this.sheet?.close(); this.sheet = null; scrollTo(0, 0); };
 
     const paste = async e => {
       if (!(e.isTrusted || e.fromTouch)) return say('O navegador só libera a área de transferência com um toque do dedo.', 'err');
-      try { const t = await readClipboard(); if (!t) return say('A área de transferência está vazia.', 'err'); input.value = t; say('Chave colada. Toque em Salvar e Entrar.', 'ok'); }
-      catch { say('O navegador bloqueou a colagem. Segure o dedo no campo e escolha Colar.', 'err'); input.focus(); }
+      try { const t = await readClipboard(); if (!t) return say('A área de transferência está vazia.', 'err'); field.set(t); say('Chave colada. Agora, Salvar e entrar.', 'ok'); }
+      catch { say('O navegador bloqueou a colagem. Toque no campo com o dedo e escolha Colar.', 'err'); }
     };
     const save = async () => {
-      const key = input.value.trim().replace(/\s+/g, '');
+      const key = field.value.trim().replace(/\s+/g, '');
       if (!key) { say('Cole a chave antes de continuar.', 'err'); return; }
       saveBtn.disabled = true; say('Verificando a chave…');
       const before = this.api.key;
       this.api.setKey(key); this.#resetFeeds();
       try {
         await this.feed('p:').more();                     // a verificação já é a primeira página do início
-        this.demo = false; input.blur(); close();
+        this.demo = false; this.sys.keyboard.close(); close();
         this.sys.wm.get('questub')?.close(); this.#window();
       } catch (e) {
         if (e.reason === 'quota') { this.demo = false; close(); this.sys.toast('Cota do dia esgotada', 'A chave foi salva. Os vídeos salvos e links continuam abrindo.', 'warn'); this.#window(); return; }
         this.api.setKey(before); say(e.message, 'err');
       } finally { saveBtn.disabled = false; }
     };
-    const saveBtn = h('button', { class: 'btn primary', text: 'Salvar e Entrar', on: { click: save } });
-    // Dentro do óculos, o campo é o do sistema: abre o teclado que flutua.
-    const typed = box ? textField(this.sys, { placeholder: 'AIza…', value: input.value, iconName: null, label: 'Chave da API', onInput: v => { input.value = v; }, onSubmit: save }) : null;
+    const saveBtn = h('button', { class: 'btn primary', text: 'Salvar e entrar', on: { click: save } });
+    // Pinçado, o campo abre o teclado que flutua; tocado com o dedo, o do celular.
+    const field = textField(this.sys, { placeholder: 'AIza…', value: this.api.key, iconName: 'key', label: 'Chave da API', onSubmit: save });
     const card = h('div', { class: 'sheet-card', role: 'dialog', 'aria-labelledby': 'qt-setup-t' },
       h('header', {}, h('span', { class: 'app-ic g-red', html: art('questub') }), h('h2', { id: 'qt-setup-t', text: 'Conectar o Questub ao YouTube' }), iconButton('close', 'Fechar', close)),
-      h('p', { text: box ? 'Digite a chave da YouTube Data API v3, ou entre sem chave. Colar só funciona fora do óculos.' : 'Cole sua chave da YouTube Data API v3. Ela fica salva só neste navegador e é enviada apenas ao Google.' }),
-      h('label', { for: 'qt-key', text: 'Chave da API' }), typed?.el || input,
-      h('div', { class: 'sheet-row qt-key-row' }, box ? null : h('button', { class: 'btn', html: icon('clipboard'), on: { click: paste } }, 'Colar da Área de Transferência'), saveBtn),
+      h('p', { text: box ? 'Digite a chave da YouTube Data API v3, ou entre sem chave. Colar só funciona fora do óculos.' : 'Digite ou cole a sua chave da YouTube Data API v3. Ela fica salva só neste navegador e é enviada apenas ao Google.' }),
+      h('label', { text: 'Chave da API' }), field.el,
+      h('div', { class: 'sheet-row qt-key-row' }, box ? null : h('button', { class: 'btn', html: icon('clipboard'), data: { touchOnly: 'O celular só entrega o que você copiou com um toque de verdade na tela.' }, on: { click: paste } }, 'Colar'), saveBtn),
       msg,
-      h('button', { class: 'link', text: 'Entrar sem chave (Modo Demo/Link Direto)', on: { click: () => { this.demo = true; close(); this.sys.wm.get('questub')?.close(); this.#window(); } } }),
-      this.api.key ? h('button', { class: 'link', text: 'Remover a chave salva', on: { click: () => { this.api.setKey(''); this.#resetFeeds(); input.value = ''; say('Chave removida deste navegador.', 'ok'); } } }) : null);
-    input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') save(); });
+      h('button', { class: 'link', text: 'Entrar sem chave', on: { click: () => { this.demo = true; close(); this.sys.wm.get('questub')?.close(); this.#window(); } } }),
+      this.api.key ? h('button', { class: 'link', text: 'Remover a chave salva', on: { click: () => { this.api.setKey(''); this.#resetFeeds(); field.set(''); say('Chave removida deste navegador.', 'ok'); } } }) : null);
     this.sheet = openSheet(card);
   }
   #resetFeeds() { this.feeds.clear(); Feed.clear(); }
@@ -169,7 +173,7 @@ export class Questub {
   #shell() {
     const sys = this.sys;
     this.nav = {}; this.mark = h('i', { class: 'qt-mark' });
-    const side = this.side = h('div', { class: 'panel left qt-side' }, this.mark, NAV.map(([id, ic, label]) =>
+    const rail = h('div', { class: 'qt-rail' }, this.mark, NAV.map(([id, ic, label]) =>
       this.nav[id] = h('button', { class: 'qt-nav', html: icon(ic), on: { click: () => this.go(id) } }, h('span', { text: label }))));
     this.search = textField(sys, {
       placeholder: this.demo ? 'Cole um link do YouTube' : 'Pesquisar ou colar um link', label: 'Pesquisar no Questub',
@@ -181,36 +185,38 @@ export class Questub {
     this.scroller = h('div', { class: 'qt-feed scroll' }, this.head, this.pills, this.grid, this.tail);
     this.upBtn = iconButton('back', 'Voltar ao topo', () => this.#toTop(), 'icon-btn qt-up');
     this.browse = h('div', { class: 'qt-browse' },
-      h('div', { class: 'qt-top' }, h('div', { class: 'qt-brand', html: `<i>${icon('play')}</i><span>Questub</span>` }), this.search.el, iconButton('gear', 'Chave e cota do YouTube', () => this.setup())),
-      this.scroller, this.upBtn);
-    this.main = h('div', { class: 'panel grow qt-main' }, this.browse, this.#player());
-    this.sidebar = this.#right();
+      h('div', { class: 'qt-top' }, h('button', { class: 'qt-brand', 'aria-label': 'Início', html: `<i>${icon('play')}</i><span>Questub</span>`, on: { click: () => { this.go('home', { cat: 'all' }); this.#toTop(); } } }),
+        h('div', { class: 'qt-find' }, this.search.el, iconButton('mic', 'Pesquisar falando', () => sys.apps.voice?.open(q => { this.search.set(q); this.#submit(q); }))), iconButton('gear', 'Chave e cota do YouTube', () => this.setup())),
+      h('div', { class: 'qt-mid' }, rail, this.scroller), this.upBtn);
+    this.main = h('div', { class: 'panel qt-main' }, this.browse, this.#player());
+    this.leftEl = this.#left(); this.rightEl = this.#right();
 
     // Rolagem infinita: vale para dedo, roda do mouse e pinça, porque todos disparam "scroll".
     let ticking = false;
     this.scroller.addEventListener('scroll', () => {
       if (ticking) return; ticking = true;
-      requestAnimationFrame(() => { ticking = false; const s = this.scroller; if (this.current && !this.video && s.clientHeight) this.current.scroll = s.scrollTop; this.browse.classList.toggle('deep', s.scrollTop > s.clientHeight * 1.4); this.#nearEnd(); this.#sharpen(); });
+      requestAnimationFrame(() => { ticking = false; const s = this.scroller; if (this.current && !this.watching && s.clientHeight) this.current.scroll = s.scrollTop; this.browse.classList.toggle('deep', s.scrollTop > s.clientHeight * 1.4); this.#nearEnd(); this.#sharpen(); });
     }, { passive: true });
 
     const win = sys.wm.make({
-      id: 'questub', title: 'Questub', content: [side, this.main, this.sidebar], keep: () => this.soundOk === true && !!this.yt?.loadVideoById,
+      id: 'questub', title: 'Questub', content: [this.leftEl, this.main, this.rightEl, this.bar], keep: () => this.soundOk === true && !!this.yt?.loadVideoById,
       size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }), minW: 520, minH: 420,
-      onResize: () => requestAnimationFrame(() => { this.#fit(); this.#moveMark(); }),
+      onResize: () => requestAnimationFrame(() => { this.#lay(); this.#fit(); this.#moveMark(); }),
       onMinimize: () => this.yt?.pauseVideo?.(),
       onExpand: () => this.mini(false),
       onClose: () => this.#dispose(),
     });
+    win.el.classList.add('qt-win'); document.body.append(this.veil ??= h('div', { id: 'qt-veil', 'aria-hidden': 'true' }));
     win.stage.prepend(this.aura = h('div', { class: 'qt-aura', 'aria-hidden': 'true' }));
     this.wakeOn ??= (addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true), true);          // um toque em qualquer lugar da tela traz os botões de volta
     win.panel.object.live = true; return win;
   }
   #toTop() { const s = this.scroller; if (calm()) s.scrollTop = 0; else s.scrollTo({ top: 0, behavior: 'smooth' }); }
   /** A marca vermelha desliza até a aba escolhida. */
-  #moveMark() { const b = this.nav[this.view], m = this.mark; if (!b?.offsetHeight) { m.style.opacity = 0; return; } m.style.opacity = 1; m.style.height = b.offsetHeight + 'px'; m.style.transform = `translateY(${b.offsetTop}px)`; }
+  #moveMark() { const b = this.nav[this.view], m = this.mark; if (!b?.offsetHeight) { m.style.opacity = 0; return; } Object.assign(m.style, { opacity: 1, width: b.offsetWidth + 'px', height: b.offsetHeight + 'px', transform: `translate(${b.offsetLeft}px, ${b.offsetTop}px)` }); }
 
   go(view, { cat = this.cat } = {}) {
-    if (this.video) this.#stop();
+    if (this.watching) this.#leave();
     if (view !== this.view || view === 'home') this.cat = view === 'home' ? cat : 'all';
     this.view = view;
     for (const [id, b] of Object.entries(this.nav)) { b.classList.toggle('on', id === view); b.setAttribute('aria-current', id === view ? 'page' : 'false'); }
@@ -280,7 +286,7 @@ export class Questub {
   #sharpen() {
     clearTimeout(this.sharpT);
     this.sharpT = setTimeout(() => {
-      const s = this.scroller, h = s?.clientHeight; if (!h || this.video) return;
+      const s = this.scroller, h = s?.clientHeight; if (!h || this.watching) return;
       for (const c of this.grid.children) {
         const img = c.querySelector('.thumb img'); if (!img) continue;
         const y = c.offsetTop - s.scrollTop, near = y > -h * 1.2 && y < h * 1.6;
@@ -293,7 +299,7 @@ export class Questub {
   }
   #nearEnd() {
     const s = this.scroller;
-    if (!this.current || this.video || !s.clientHeight) return;
+    if (!this.current || this.watching || !s.clientHeight) return;
     if (s.scrollHeight - s.scrollTop - s.clientHeight < s.clientHeight * 1.2) this.#more();
   }
   async #more() {
@@ -327,8 +333,8 @@ export class Questub {
     return h('div', {}, this.view === 'home' && this.cat === 'all' ? h('div', { class: 'qt-hero skel' }) : null, h('div', { class: 'qt-grid' + (s ? ' shorts' : '') }, Array.from({ length: s ? 10 : 6 }, (_, i) => bone(i))));
   }
   #empty() {
-    const [ic, t, b] = this.view === 'subs' && this.tab === 'subs' ? ['star', 'Nenhuma inscrição', 'Abra um vídeo e toque em Seguir. Os vídeos novos do canal aparecem aqui.']
-      : this.view === 'subs' ? ['heart', 'Nenhum favorito', 'Toque no coração do player para guardar um vídeo.']
+    const [ic, t, b] = this.view === 'subs' && this.tab === 'subs' ? ['star', 'Nenhuma inscrição', 'Abra um vídeo e escolha Seguir, na descrição. Os vídeos novos do canal aparecem aqui.']
+      : this.view === 'subs' ? ['heart', 'Nenhum favorito', 'Na descrição de um vídeo, escolha Salvar.']
       : this.view === 'history' ? ['history', 'Histórico vazio', 'Os vídeos que você assistir aparecem aqui.'] : ['search', 'Nada encontrado', 'Tente outras palavras.'];
     return h('div', { class: 'empty qt-empty' }, h('span', { html: icon(ic) }), h('b', { text: t }), b);
   }
@@ -376,18 +382,21 @@ export class Questub {
     return !had;
   }
   #paintQueue() {
-    if (this.nextBtn) this.nextBtn.hidden = !this.queue.length;
     if (!this.queueBox || !this.video) return;
     const n = this.queue.length, row = v => h('div', { class: 'qt-cell' }, this.#row(v, () => { this.queue = this.queue.filter(q => q !== v); store.set('qt.queue', this.queue); this.play(v); }), iconButton('close', 'Tirar da fila', () => this.enqueue(v), 'qt-add'));
-    this.queueBox.replaceChildren(...(n ? [h('h4', { text: n === 1 ? 'Na fila' : `Na fila, ${n} vídeos` }), ...this.queue.map(row)] : []),
-      h('div', { class: 'qt-auto' }, h('span', { text: 'Tocar o próximo sozinho' }), toggle(this.prefs.auto, 'Tocar relacionados sozinho', v => { this.prefs.auto = v; this.savePrefs(); })), h('h4', { text: 'Relacionados' }));
+    this.queueBox.replaceChildren(...(n ? [h('h4', { text: n === 1 ? 'Na fila' : `Na fila, ${n} vídeos` }), ...this.queue.map(row), h('h4', { text: 'Relacionados' })] : []));
   }
   /** Quem toca depois deste: a fila primeiro; depois, se a pessoa quiser, um relacionado. */
   #upNext() { return this.queue[0] || (this.prefs.auto && this.related?.find(x => x.id !== this.video?.id && !this.history.slice(0, 12).some(q => q.id === x.id))) || null; }
-  next() {
-    const v = this.#upNext(); if (!v) return false;
+  next(pick = false) {
+    const v = this.#upNext() || (pick && this.related?.find(x => x.id !== this.video?.id)); if (!v) return false;
     if (v === this.queue[0]) { this.queue.shift(); store.set('qt.queue', this.queue); }
-    this.play(v); return true;
+    this.play(v, { stay: true }); return true;
+  }
+  /** O vídeo visto antes deste. Já no começo do atual, volta um; depois disso, recomeça. */
+  prev() {
+    const at = this.yt?.getCurrentTime?.() || 0, i = this.history.findIndex(x => x.id === this.video?.id), v = this.history[i + 1];
+    if (at > 5 || !v) { this.yt?.seekTo?.(0, true); this.seekTo = 0; this.seekHold = performance.now() + 1100; return; } this.play(v, { stay: true, quiet: true });
   }
 
   async #submit(q) {
@@ -424,32 +433,34 @@ export class Questub {
     this.screen = h('div', { class: 'qt-screen' }, this.frame, this.cover, this.flash, this.soundTip, this.edges);
     this.frame.addEventListener('handtap', e => this.#tapAt(e.detail));
     this.cover.addEventListener('click', e => this.#tapAt({ x: e.clientX, y: e.clientY })); this.cover.dataset.tap = '';
-    this.title = h('b'); this.sub = h('small'); this.face = h('span', { class: 'qt-face' });
-    this.follow = h('button', { class: 'pill', text: 'Seguir', on: { click: () => this.#toggleSub() } });
     this.tNow = h('span', { text: '0:00' }); this.tEnd = h('span', { text: '0:00' }); this.bubble = h('div', { class: 'qt-bubble', 'aria-hidden': 'true' });
     this.seek = slider({ label: 'Progresso', max: 1, onStart: () => this.bubble.classList.add('in'), onInput: v => { this.tNow.textContent = this.bubble.textContent = fmtTime(v); this.bubble.style.left = v / (this.seek.max || 1) * 100 + '%'; }, onChange: v => { this.bubble.classList.remove('in'); this.yt?.seekTo?.(v, true); this.seekTo = v; this.seekHold = performance.now() + 1100; } });
     this.seek.el.append(this.bubble);
     this.playBtn = iconButton('play', 'Reproduzir ou pausar', () => this.toggle(), 'icon-btn play');
-    this.nextBtn = iconButton('skip', 'Próximo da fila', () => this.next()); this.nextBtn.hidden = true;
-    this.likeBtn = iconButton('heart', 'Salvar nos favoritos', () => this.#like(), 'icon-btn fav');
     const tile = (ic, label, act, cls = '') => h('button', { class: 'qt-tile ' + cls, html: icon(ic), 'aria-label': label, on: { click: act } }, h('span', { text: label }));
-    this.volBtn = tile('audio', 'Som', () => this.panel('sound')); this.tuneBtn = tile('tune', 'Ajustes', () => this.panel('tune'));
+    this.volBtn = tile('audio', 'Som', () => this.panel('sound')); this.tuneBtn = tile('gear', 'Ajustes', () => this.panel('tune'));
     this.curveBtn = tile('curve', 'Curvar', () => this.panel('curve'), 'hot'); this.modeBtn = tile('modes', 'Modos', () => this.panel('place'), 'hot');
     this.cineBtn = tile('cinema', 'Cinema', () => this.sys.setTheater(this.win.theater ? null : this.win), 'cine');
     this.miniPlay = iconButton('play', 'Reproduzir ou pausar', () => this.toggle()); this.miniTitle = h('b'); this.miniLine = h('u');
-    this.info = h('div', { class: 'qt-info' }, iconButton('back', 'Voltar para a lista', () => this.back()), this.face, h('div', {}, this.title, this.sub), this.follow, this.likeBtn);
+    const chip = (ic, label, to) => h('button', { class: 'qt-chip', html: icon(ic), 'aria-label': label, on: { click: () => this.turn(to, true) } }, h('span', { text: label }));
+    this.chips = { left: chip('info', 'Descrição', 'left'), right: chip('queue', 'A seguir', 'right') }; this.clock = h('span', { class: 'qt-clock' });
+    // Por cima do vídeo, como no Quest: de um lado, voltar e a hora; do outro, a busca e as abas.
+    this.over = h('div', { class: 'qt-over' }, h('button', { class: 'qt-chip home', html: icon('back') + `<i>${icon('play')}</i>`, 'aria-label': 'Voltar para a lista', on: { click: () => this.back() } }), this.clock, h('i'),
+      h('button', { class: 'qt-chip round', html: icon('search'), 'aria-label': 'Pesquisar outro vídeo', on: { click: () => { this.back(); this.search.el.click(); } } }), this.chips.left, this.chips.right);
+    this.nowT = h('b'); this.nowS = h('small');
     this.bar = h('div', { class: 'qt-bar' },
       h('div', { class: 'qt-seek' }, this.tNow, this.seek.el, this.tEnd),
       h('div', { class: 'qt-ctl' },
-        h('div', {}, iconButton('back10', 'Voltar 10 segundos', () => this.#skip(-10)), this.playBtn, iconButton('fwd10', 'Avançar 10 segundos', () => this.#skip(10)), this.nextBtn),
-        h('div', { class: 'qt-tiles' }, this.volBtn, this.tuneBtn, this.curveBtn, this.modeBtn, tile('move', 'Tela', () => this.sys.cinema.sheet(), 'cine-only'), tile('lock', 'Travar', () => this.sys.cinema.lock(), 'cine-only no-box'), this.cineBtn)));
-    return this.playerEl = h('div', { class: 'qt-player' }, this.screen, this.info, this.bar,
-      h('div', { class: 'qt-minibar' }, this.miniLine, this.miniPlay, this.miniTitle, iconButton('expand', 'Voltar ao tamanho normal', () => this.mini(false)), iconButton('close', 'Fechar o vídeo', () => this.win.close())));
+        h('div', { class: 'qt-now' }, this.nowT, this.nowS),
+        h('div', { class: 'qt-keys' }, iconButton('prev', 'Vídeo anterior', () => this.prev()), iconButton('back10', 'Voltar 10 segundos', () => this.#skip(-10)), this.playBtn, iconButton('fwd10', 'Avançar 10 segundos', () => this.#skip(10)), iconButton('skip', 'Próximo vídeo', () => this.next(true))),
+        h('div', { class: 'qt-tiles' }, this.volBtn, this.curveBtn, this.modeBtn, tile('move', 'Tela', () => this.sys.cinema.sheet(), 'cine-only'), this.tuneBtn, this.cineBtn)));
+    return this.playerEl = h('div', { class: 'qt-player' }, this.screen, this.over,
+      h('div', { class: 'qt-minibar' }, this.miniLine, this.miniPlay, this.miniTitle, iconButton('expand', 'Voltar ao tamanho normal', () => (this.corner ? this.#tuckIn(false) : this.mini(false))), iconButton('close', 'Fechar o vídeo', () => (this.corner ? this.#stop() : this.win.close()))));
   }
   #paintPlay() { for (const b of [this.playBtn, this.miniPlay]) b.innerHTML = icon(this.playing ? 'pause' : 'play'); }
   /** Pinça ou toque no vídeo: nos lados, volta ou avança; no meio, pausa. */
   #tapAt(at) {
-    if (!this.video || this.needTap || this.needStart || this.win.theater) return; if (this.panelKind) return this.panel(null);
+    if (!this.video || this.needTap || this.needStart || this.win.theater) return; if (this.corner) return this.#tuckIn(false); if (this.panelKind) return this.panel(null); if (this.turned && !this.sys.view.portrait) return this.turn(null);
     const [A, B] = this.edges.map(e => e.getBoundingClientRect()), dx = B.left - A.left, dy = B.top - A.top, q = at && this.sys.toScreen(at.x, at.y, this.screen), k = q ? ((q.x - A.left) * dx + (q.y - A.top) * dy) / (dx * dx + dy * dy || 1) : .5;      // vale também com o iPhone inclinado
     if (k < .24 || k > .76) this.#skip(k < .5 ? -10 : 10); else { this.toggle(); this.#blink(this.playing ? 'play' : 'pause'); }
   }
@@ -463,22 +474,22 @@ export class Questub {
   get ratio() { return this.prefs.shape === 'auto' && this.#tall ? 9 / 16 : RATIO[this.prefs.shape] || RATIO.auto; }
   /** Chamado pelo modo cinema ao entrar e ao sair. */
   cinema(on) {
-    if (!this.win) return; this.panel(null); this.cineBtn.lastChild.textContent = on ? 'Sair' : 'Cinema';
-    this.#setIdle(false); this.controls(!on); this.pokeT = performance.now(); this.#catching();
+    if (!this.win) return; if (on && this.corner) this.#tuckIn(false); this.panel(null); this.turn(null); this.cineBtn.lastChild.textContent = on ? 'Sair' : 'Cinema';
+    this.#setIdle(false); this.controls(!on); this.pokeT = performance.now(); this.#catching(); this.#lay();
     if (this.prefs.volume > 0 && !this.needTap) this.yt?.setVolume?.(on ? 100 : this.prefs.volume * 100);
   }
-  controls(on) { this.shownControls = on; this.bar.toggleAttribute('inert', !on); this.playerEl.classList.toggle('show', on); if (!on) this.panel(null); }
+  controls(on) { this.shownControls = on; this.bar.toggleAttribute('inert', !on); this.win.el.classList.toggle('ctl', on); if (!on) this.panel(null); }
   #catching() { const need = this.needTap || this.needStart || (this.spherical && !this.win?.theater && !this.idle); this.playerEl.classList.toggle('catch', !need); }
   mini(on) {
     if (!this.win || this.win.mini === on || (on && !this.video)) return;
-    if (this.win.theater) this.sys.setTheater(null);
-    this.#setIdle(false); this.panel(null); this.miniTitle.textContent = this.video?.title || ''; this.sys.wm.setMini(this.win, on); this.pokeT = performance.now();
+    if (this.win.theater) this.sys.setTheater(null); if (this.corner) this.#tuckIn(false);
+    this.#setIdle(false); this.panel(null); this.turn(null); this.win.el.classList.toggle('small', on); requestAnimationFrame(() => { this.#lay(); this.#fit(); }); this.miniTitle.textContent = this.video?.title || ''; this.sys.wm.setMini(this.win, on); this.pokeT = performance.now();
   }
   /** Outro app vai abrir: se algo está tocando, segue num canto. */
   tuck() { if (this.video && this.playing && !this.win?.minimized) this.mini(true); }
   /** Sem ninguém passar a mira (ou o dedo) pela janela por um tempo, tudo some e o vídeo cresce até encher a tela. */
   #watchIdle(now, dt) {
-    const { win } = this, { interaction: I, dock } = this.sys, can = this.playing && this.started && !win.theater && !win.mini && !win.minimized && !win.el.classList.contains('dragging') && !this.panelKind && !this.needStart && !this.seek.dragging && !this.endCard && !this.frame.querySelector('.qt-err');
+    const { win } = this, { interaction: I, dock } = this.sys, can = this.playing && this.started && !this.corner && !win.theater && !win.mini && !win.minimized && !win.el.classList.contains('dragging') && !this.panelKind && !this.needStart && !this.seek.dragging && !this.endCard && !this.frame.querySelector('.qt-err');
     if (!can || (!this.wantClean && (I.busy(win.el, dt) || I.over(dock.el) || I.over(document.getElementById('home-btn'))))) this.pokeT = now;
     if (this.wantClean && now > this.wantClean) this.wantClean = 0;
     this.#setIdle(now - this.pokeT > IDLE_MS); this.#catching();
@@ -491,35 +502,83 @@ export class Questub {
   }
   #setIdle(on) {
     if (!!this.idle === on) return; this.idle = on; clearTimeout(this.idleT);
-    const p = this.playerEl, W = this.win.el; for (const e of [this.info, this.bar, this.win.bar, this.sidebar]) e.toggleAttribute('inert', on);
+    const p = this.playerEl, W = this.win.el; if (on) this.turn(null); for (const e of [this.over, this.bar, this.win.bar, this.leftEl, this.rightEl]) e.toggleAttribute('inert', on);
     p.classList.add('easing'); W.classList.toggle('idle', on); document.body.classList.toggle('watching', on);
-    if (on) this.idleT = setTimeout(() => { W.classList.add('gone'); this.#fit(); this.win.panel.full = this.#fullSize(); }, 380); else { W.classList.remove('gone'); this.win.panel.full = null; this.#fit(); this.idleT = setTimeout(() => p.classList.remove('easing'), 450); }
+    if (on) this.idleT = setTimeout(() => { W.classList.add('gone'); this.#lay(); this.#fit(); this.win.panel.full = this.#fullSize(); }, 380); else { W.classList.remove('gone'); this.win.panel.full = null; this.#lay(); this.#fit(); this.idleT = setTimeout(() => p.classList.remove('easing'), 450); }
+  }
+  #left() {
+    this.title = h('b'); this.sub = h('small'); this.face = h('span', { class: 'qt-face' }); this.chName = h('b');
+    this.follow = h('button', { class: 'pill qt-follow', text: 'Seguir', on: { click: () => this.#toggleSub() } });
+    this.likeBtn = h('button', { class: 'qt-act fav', on: { click: () => this.#like() } }); this.words = h('p', { class: 'qt-text' }); this.nums = h('small');
+    this.about = h('div', { class: 'qt-about' }, this.title, this.sub, h('div', { class: 'qt-chan' }, this.face, this.chName, this.follow), h('div', { class: 'qt-acts' }, this.likeBtn, this.lineBtn = h('button', { class: 'qt-act', on: { click: () => { this.enqueue(this.video); this.#paintLike(); } } })), h('div', { class: 'qt-story' }, this.nums, this.words));
+    this.talk = h('div', { class: 'qt-list scroll' }); this.talk.addEventListener('scroll', () => { const s = this.talk; if (this.leftMode === 'com' && s.scrollHeight - s.scrollTop - s.clientHeight < s.clientHeight) this.#moreTalk(); }, { passive: true });
+    this.leftTab = segmented([['desc', 'Descrição'], ['com', 'Comentários']], 'desc', v => { this.leftMode = v; this.#fillLeft(); });
+    return h('div', { class: 'panel qt-side qt-left' }, h('div', { class: 'qt-side-head' }, this.leftTab), this.talk);
   }
   #right() {
     this.list = h('div', { class: 'qt-list scroll' });
     this.list.addEventListener('scroll', () => { const s = this.list; if (s.scrollHeight - s.scrollTop - s.clientHeight < s.clientHeight) this.#moreRight(); }, { passive: true });
-    this.rightTab = segmented([['rel', 'A seguir'], ['com', 'Comentários']], 'rel', v => { this.rightMode = v; this.#fillRight(); });
-    return h('div', { class: 'panel right qt-right' }, this.rightTab, this.list);
+    return h('div', { class: 'panel qt-side qt-right' }, h('div', { class: 'qt-side-head' }, h('h4', { text: 'A seguir' }), h('span', { text: 'Automático' }), toggle(this.prefs.auto, 'Tocar o próximo sozinho', v => { this.prefs.auto = v; this.savePrefs(); })), this.list);
   }
 
+  /* ---- os três painéis ---- */
+  /**
+   * Traz para o meio a aba de um lado. Pedida pelo botão, fica até ser fechada ou até a mira passar por ela e voltar ao vídeo.
+   * Com o celular em pé, as duas dividem o mesmo lugar, embaixo do controle.
+   */
+  turn(side, press = false) {
+    if (press && this.turned === side) side = null; if (this.turned === side) return; this.turned = side; this.turnBy = press ? 'press' : 'aim'; this.turnT = 0;
+    const W = this.win?.el; if (!W) return; W.classList.toggle('turn-left', side === 'left'); W.classList.toggle('turn-right', side === 'right'); for (const k in this.chips) this.chips[k].classList.toggle('on', k === side); this.#lay(); if (press || side) this.sys.sound.play('hover');
+  }
+  /** Mira parada numa aba do lado: ela vem. De volta ao vídeo, tudo volta. */
+  #lean(dt) {
+    const I = this.sys.interaction; if (this.sys.view.portrait || this.idle || this.panelKind || this.crowd || !this.watching || this.win.theater || this.win.mini) return;
+    const on = I.over(this.leftEl) ? 'left' : I.over(this.rightEl) ? 'right' : I.over(this.main) || I.over(this.bar) ? 'mid' : null;
+    if (on && on !== 'mid' && on === this.turned) this.turnBy = 'aim';                         // quem veio pelo botão e já foi usado sai como os outros
+    const want = !on || on === (this.turned || 'mid') || (on === 'mid' && this.turnBy === 'press') ? null : on;
+    this.turnT = want && want === this.turnTo ? (this.turnT || 0) + dt : 0; this.turnTo = want; if (this.turnT > (want === 'mid' ? .5 : .28)) this.turn(want === 'mid' ? null : want);
+  }
+  /** Lugar de cada peça ao assistir, em pixels da janela: o vídeo no meio, o controle embaixo, as abas dos lados. */
+  #lay() {
+    const { win, sys } = this; if (!win) return; const { w: W, h: H } = win, up = sys.view.portrait, s = win.el.style, set = o => { for (const k in o) o[k] == null ? s.removeProperty(k) : s.setProperty(k, typeof o[k] === 'number' ? Math.round(o[k]) + 'px' : o[k]); };
+    this.crowd = !up && sys.wm.visible.some(w => w !== win && !w.mini); win.el.classList.toggle('crowd', this.crowd);
+    this.area = null; const free = !this.watching || win.theater || win.mini;
+    if (free || win.el.classList.contains('gone')) { if (!free) this.area = { w: W, h: H }; set({ '--mx': null, '--my': null, '--mw': null, '--mh': null, '--pan': null }); return; }
+    const deck = up ? DECK_UP : DECK, w = Math.min(W, (H - deck) * 16 / 9), hh = w * 9 / 16, x = (W - w) / 2, y = up ? 0 : Math.max(0, (H - deck - hh) / 2), pan = up || this.crowd || !this.turned ? 0 : Math.max(0, SIDE + GAP * 2 - x) * (this.turned === 'left' ? 1 : -1);
+    this.area = { w, h: hh }; set({ '--mx': x, '--my': y, '--mw': w, '--mh': hh, '--deck': deck - GAP, '--pan': pan, '--side': SIDE, '--low': up ? hh + deck + GAP : null, '--lh': up ? Math.max(120, H - hh - deck - GAP) : null });
+  }
+  /** Sai do vídeo para a lista: tocando, ele continua no canto; parado, fecha. */
+  back() { this.#leave(); if (this.current?.local && (this.view === 'history' || this.view === 'subs')) return this.go(this.view); this.#listAgain(); }
+  #leave() { if (this.playing && this.started && !this.endCard) this.#tuckIn(true); else this.#stop(); }
+  /** A grade continua montada; só devolve a posição da rolagem. Nenhuma chamada à API. */
+  #listAgain() {
+    if (this.view === 'home' && this.cat === 'all' && this.current) this.#top(this.current.shown);      // o que acabou de ser visto entra em "Continuar assistindo"
+    this.scroller.scrollTop = this.current?.scroll || 0; this.#moveMark(); this.current?.save();
+  }
+  /** O vídeo vai para o canto da lista, ou volta a ocupar o meio. */
+  #tuckIn(on) {
+    if (!this.video || !!this.corner === on) return; this.panel(null); this.turn(null); this.#setIdle(false); this.#mark(true); if (on && this.win.theater) this.sys.setTheater(null);
+    this.corner = on; const W = this.win.el; W.classList.toggle('corner', on); W.classList.toggle('playing', !on); if (on && !calm()) this.#enter(); this.pokeT = performance.now(); this.#catching(); this.#lay(); requestAnimationFrame(() => this.#fit());
+  }
+  #enter() { this.browse.classList.remove('enter'); void this.browse.offsetWidth; this.browse.classList.add('enter'); }
+
   /** from: a capa que foi tocada; ela voa e vira a tela. */
-  async play(v, { from } = {}) {
-    const fly = from && this.#flight(from); this.#mark(true); this.#endOff();
-    this.video = v;
-    this.win.el.classList.add('playing');
-    this.title.textContent = v.title; this.sub.textContent = [v.ch, this.#facts(v)].filter(Boolean).join(' • '); this.face.replaceChildren(v.ch ? this.#avatar(v) : '');
+  async play(v, { from, stay = false, quiet = false } = {}) {
+    const small = stay && this.corner, fly = from && !small && this.#flight(from); this.#mark(true); this.#endOff();
+    this.video = v; if (!small) { this.corner = false; this.win.el.classList.remove('corner'); this.win.el.classList.add('playing'); }
+    this.title.textContent = this.nowT.textContent = v.title; this.sub.textContent = this.#facts(v); this.nowS.textContent = this.chName.textContent = v.ch || 'YouTube'; this.face.replaceChildren(v.ch ? this.#avatar(v) : '');
     this.follow.hidden = !v.chId; this.#paintSub(); this.#paintLike();
     this.seek.setMax(v.sec || 1); this.seek.set(0); this.seek.setBuffer(0); this.tNow.textContent = '0:00'; this.tEnd.textContent = v.live ? 'AO VIVO' : fmtTime(v.sec);
     this.frame.querySelector('.qt-err')?.remove(); this.panel(null);
     this.spherical = false; this.started = this.needStart = this.asked = this.needTap = false; this.soundTip.hidden = true; this.seekTo = null; this.seekHold = 0;
     // Continua de onde parou, a não ser que já estivesse no fim.
     const p = this.spots[v.id], at = this.startAt = p && !v.live && p[0] > 12 && p[0] < p[1] * .94 ? Math.max(0, p[0] - 2) : 0;
-    this.history = [v, ...this.history.filter(x => x.id !== v.id)].slice(0, 100); store.set('qt.history', this.history);
+    if (!quiet) { this.history = [v, ...this.history.filter(x => x.id !== v.id)].slice(0, 100); store.set('qt.history', this.history); }      // voltar um vídeo não embaralha a ordem
     this.poster.style.backgroundImage = `url(${pic(v.id, 'mqdefault')})`; this.poster.classList.remove('off');      // a capa cobre a espera
     this.light.load(v);
     this.miniTitle.textContent = v.title; this.related = null; if (!this.win.theater) this.pokeT = performance.now();
-    this.rightMode = 'rel'; this.rightTab.setValue('rel'); this.#fillRight(); this.#paintQueue();
-    requestAnimationFrame(() => { this.#fit(); fly?.(); });
+    this.leftMode = 'desc'; this.leftTab.setValue('desc'); this.#fillLeft(); this.#fillRight(); this.turn(null); this.#lay();
+    requestAnimationFrame(() => { this.#lay(); this.#fit(); fly?.(); });
     try {
       const YT = await loadYT();
       if (this.video !== v) return;
@@ -557,14 +616,14 @@ export class Questub {
   }
 
   #state(s) {
-    if (!this.video) return;                       // ainda é o vídeo mudo da preparação
+    if (!this.video) { if (s === 1 && !this.opening) this.yt?.pauseVideo?.(); return; }      // ainda é o vídeo mudo da preparação: carregou, para
     const { PLAYING, PAUSED, ENDED, BUFFERING } = window.YT.PlayerState;
     this.playing = s === PLAYING || s === BUFFERING;
     this.#paintPlay();
     if (s === PLAYING) {
       this.poster.classList.add('off'); this.#endOff();
       if (this.needStart) { this.needStart = false; this.soundTip.hidden = true; }
-      if (!this.started) { this.started = true; this.frame.querySelector('.qt-err')?.remove(); this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); if (this.startAt) this.#resumed(); }
+      if (!this.started) { this.started = true; this.frame.querySelector('.qt-err')?.remove(); this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); if (this.prefs.cc) this.#captions(); if (this.startAt) this.#resumed(); }
       const sp = this.yt.getSphericalProperties?.(); this.spherical = !!(sp && Object.keys(sp).length); if (this.spherical && this.win.theater) this.sys.cinema.setRoom('here', { save: false });      // no 360° a imagem é que cerca a pessoa: sem sala
     }
     if (s === PAUSED && this.needTap && !this.asked) {          // o toque do dedo dentro do player destrava o som
@@ -590,7 +649,7 @@ export class Questub {
   /* ---- fim do vídeo ---- */
   #ended() {
     const v = this.video; delete this.spots[v.id]; store.set('qt.pos', this.spots);
-    if (this.sys.cinema.ended()) return; if (this.win.mini) { this.next(); return; }
+    if (this.sys.cinema.ended()) return; if (this.win.mini || this.corner) { this.next(); return; }
     this.#endOff(); this.panel(null); const nxt = this.#upNext(), again = h('button', { class: 'btn', html: icon('reload'), on: { click: () => { this.#endOff(); this.yt.seekTo(0, true); this.yt.playVideo(); } } }, 'De novo');
     if (nxt) {
       const ring = h('b', { text: NEXT_S }), art2 = h('button', { class: 'qt-next', 'aria-label': 'Tocar agora: ' + nxt.title, on: { click: () => this.next() } }, this.#thumb(nxt), h('span', { class: 'qt-ring', html: '<svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="26"/><circle class="run" cx="30" cy="30" r="26" pathLength="100"/></svg>' }, ring));
@@ -620,14 +679,16 @@ export class Questub {
       } else this.soundOk = true;
     }, 650);
   }
-  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'O celular segurou o som deste vídeo. Ele é liberado no botão Começar, ao entrar' : 'Toque na tela com o dedo para ligar o som'; this.soundTip.hidden = false; if (this.sys.box.on) setTimeout(() => { if (this.sys.box.on) this.soundTip.hidden = true; }, 7000); }
-  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'O vídeo não começou. A economia de bateria do celular pode segurar vídeos: desligue antes de entrar' : 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  #askSound() { this.needTap = true; this.soundTip.textContent = this.sys.box.on ? 'O celular segurou o som deste vídeo. Ele é liberado no botão Começar, ao entrar' : 'O celular segurou o som. Um toque na tela libera, só desta vez'; this.soundTip.hidden = false; if (this.sys.box.on) setTimeout(() => { if (this.sys.box.on) this.soundTip.hidden = true; }, 7000); }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = this.sys.box.on ? 'O vídeo não começou. A economia de bateria do celular pode segurar vídeos: desligue antes de entrar' : 'O celular segurou o vídeo. Um toque nele com o dedo libera'; this.soundTip.hidden = false; }
   /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
   #watch(v) {
     clearTimeout(this.watchT); let tries = 0;
     const look = () => {
       if (this.video !== v || this.started || this.frame.querySelector('.qt-err')) return;
-      if (tries++ < 1) { if (this.startAt && !this.yt?.getVideoLoadedFraction?.()) { this.startAt = 0; this.yt?.loadVideoById?.({ videoId: v.id, startSeconds: 0 }); } else this.yt?.playVideo?.(); this.watchT = setTimeout(look, 4500); }      // retomar do meio não respondeu: começa do início else this.#needStart();
+      if (tries++ >= 1) return this.#needStart();
+      if (this.startAt && !this.yt?.getVideoLoadedFraction?.()) { this.startAt = 0; this.yt?.loadVideoById?.({ videoId: v.id, startSeconds: 0 }); } else this.yt?.playVideo?.();      // retomar do meio não respondeu: começa do início
+      this.watchT = setTimeout(look, 4500);
     };
     this.watchT = setTimeout(look, 4500);
   }
@@ -657,56 +718,48 @@ export class Questub {
     const v = this.video, on = this.favs.some(f => f.id === v.id);
     this.favs = on ? this.favs.filter(f => f.id !== v.id) : [v, ...this.favs]; store.set('qt.favs', this.favs); this.#paintLike(); if (!on) { this.#pop(this.likeBtn); this.#blink('heartOn'); this.flash.classList.add('love'); }
   }
-  #paintLike() { const on = this.favs.some(f => f.id === this.video?.id); this.likeBtn.innerHTML = icon(on ? 'heartOn' : 'heart'); this.likeBtn.classList.toggle('on', on); this.likeBtn.setAttribute('aria-pressed', on); }
+  #paintLike() {
+    const on = this.favs.some(f => f.id === this.video?.id), q = this.queue.some(x => x.id === this.video?.id), put = (b, ic, text, on) => { b.innerHTML = icon(ic) + `<span>${text}</span>`; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
+    put(this.likeBtn, on ? 'heartOn' : 'heart', on ? 'Salvo' : 'Salvar', on); put(this.lineBtn, q ? 'check' : 'queue', q ? 'Na fila' : 'Ver de novo depois', q);
+  }
   #toggleSub() {
     const { chId, ch } = this.video, on = this.subs.some(s => s.id === chId);
     this.subs = on ? this.subs.filter(s => s.id !== chId) : [{ id: chId, name: ch }, ...this.subs]; store.set('qt.subs', this.subs); this.#paintSub(); this.#pop(this.follow);
   }
   #paintSub() { const on = this.subs.some(s => s.id === this.video?.chId); this.follow.textContent = on ? 'Seguindo' : 'Seguir'; this.follow.classList.toggle('on', !on); }
 
-  /* ---- a seguir e comentários ---- */
-  #fillRight() {
-    this.list.replaceChildren(); this.list.scrollTop = 0; this.queueBox = null;
-    this.right = null; this.comments = null;
-    if (this.rightMode === 'rel') { this.list.append(this.queueBox = h('div', { class: 'qt-queue' })); this.#paintQueue(); }
-    this.#moreRight();
-  }
+  /* ---- a seguir, descrição e comentários ---- */
+  #fillRight() { this.list.replaceChildren(this.queueBox = h('div', { class: 'qt-queue' })); this.list.scrollTop = 0; this.right = null; this.#paintQueue(); this.#moreRight(); }
   async #moreRight() {
-    if (this.rightBusy || !this.video) return;
-    const v = this.video, mode = this.rightMode;
-    this.rightBusy = true;
-    const spin = h('div', { class: 'spinner' });
+    if (this.rightBusy || !this.video) return; const v = this.video, spin = h('div', { class: 'spinner' }); this.rightBusy = true;
     try {
-      if (mode === 'rel') {
-        if (!this.right) {
-          // Mesma categoria pelo ranking (1 unidade, ou 0 se já está em cache). Nunca usa search.
-          const online = this.api.key && !this.demo;
-          this.right = { feed: online ? this.feed('p:' + (v.cat || '')) : this.#local(DEMO), seen: new Set([v.id]) };
-          const f = this.right.feed;
-          this.#rows(f.shown);
-          if (!f.shown.length) { this.list.append(spin); await f.more().catch(() => {}); if (this.video === v && this.rightMode === mode) this.#rows(f.shown); }
-          if (this.right.seen.size < 8) this.#rows([...Feed.cached().flatMap(c => c.items), ...this.history, ...this.favs].slice(0, 30));
-        } else if (!this.right.feed.done) { this.list.append(spin); const more = await this.right.feed.more(); if (this.video === v && this.rightMode === mode) this.#rows(more); }
-      } else {
-        if (!this.api.key || this.demo) { this.list.replaceChildren(h('div', { class: 'empty' }, h('b', { text: 'Comentários precisam da chave' }), 'Adicione sua chave da API na engrenagem do Questub.')); return; }
-        const c = this.comments ??= (this.commentCache ??= new Map()).get(v.id) || { items: [], next: undefined };
-        const draw = items => this.list.append(...items.map(i => h('div', { class: 'qt-com' }, h('img', { class: 'qt-ava', src: i.img, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }), h('b', { text: `${i.who} • ${ago(i.at)}` }), h('span', { text: i.text }), h('small', { text: i.likes ? `${fmtCount(i.likes)} curtidas` : '' }))));
-        if (!this.list.children.length && c.items.length) { draw(c.items); return; }
-        if (c.next === null) return;
-        this.list.append(spin);
-        const r = await this.api.comments(v.id, c.next);
-        if (this.video !== v || this.rightMode !== mode) return;
-        c.items.push(...r.items); c.next = r.next; this.commentCache.set(v.id, c);
-        draw(r.items);
-        if (!c.items.length) this.list.append(h('div', { class: 'empty', text: 'Ainda não há comentários.' }));
-      }
-    } catch (e) {
-      if (this.video === v && !this.list.querySelector('.empty')) this.list.append(h('div', { class: 'empty', text: e.message }));
-      if (this.comments) this.comments.next = null;
-    } finally {
-      spin.remove(); this.rightBusy = false;
-      if (this.video && (this.video !== v || this.rightMode !== mode) && !this.list.querySelector('.qt-row, .qt-com')) this.#moreRight();
-    }
+      if (!this.right) {
+        // Mesma categoria pelo ranking (1 unidade, ou 0 se já está em cache). Nunca usa search.
+        const online = this.api.key && !this.demo, f = online ? this.feed('p:' + (v.cat || '')) : this.#local(DEMO); this.right = { feed: f, seen: new Set([v.id]) };
+        this.#rows(f.shown);
+        if (!f.shown.length) { this.list.append(spin); await f.more().catch(() => {}); if (this.video === v) this.#rows(f.shown); }
+        if (this.video === v && this.right.seen.size < 8) this.#rows([...Feed.cached().flatMap(c => c.items), ...this.history, ...this.favs].slice(0, 30));
+      } else if (!this.right.feed.done) { this.list.append(spin); const more = await this.right.feed.more(); if (this.video === v) this.#rows(more); }
+    } catch (e) { if (this.video === v && !this.list.querySelector('.qt-row')) this.list.append(h('div', { class: 'empty', text: e.message })); }
+    finally { spin.remove(); this.rightBusy = false; if (this.video && this.video !== v && !this.list.querySelector('.qt-row')) this.#moreRight(); }
+  }
+  #fillLeft() {
+    const v = this.video; if (!v) return; this.talk.scrollTop = 0; if (this.leftMode === 'com') { this.talk.replaceChildren(); this.comments = null; this.#moreTalk(); return; }
+    const online = this.api.key && !this.demo, draw = a => { this.nums.textContent = [a.likes != null ? `${fmtCount(a.likes)} curtidas` : null, a.talk != null ? `${fmtCount(a.talk)} comentários` : null].filter(Boolean).join(' • '); this.words.textContent = a.text || 'Este vídeo não tem descrição.'; };
+    this.talk.replaceChildren(this.about); this.nums.textContent = ''; this.words.textContent = online ? 'Carregando…' : 'A descrição e os comentários aparecem quando você conecta a sua chave, na engrenagem da lista.';
+    if (online) this.api.about(v.id).then(a => this.video === v && draw(a), () => { if (this.video === v) this.words.textContent = 'A descrição não abriu agora.'; });
+  }
+  async #moreTalk() {
+    if (this.talkBusy || !this.video) return; const v = this.video, here = () => this.video === v && this.leftMode === 'com', L = this.talk, spin = h('div', { class: 'spinner' });
+    if (!this.api.key || this.demo) { L.replaceChildren(h('div', { class: 'empty' }, h('b', { text: 'Comentários precisam da chave' }), 'Conecte a sua chave na engrenagem da lista.')); return; }
+    const c = this.comments ??= (this.commentCache ??= new Map()).get(v.id) || { items: [], next: undefined };
+    const draw = items => L.append(...items.map(i => h('div', { class: 'qt-com' }, h('img', { class: 'qt-ava', src: i.img, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }), h('b', { text: `${i.who} • ${ago(i.at)}` }), h('span', { text: i.text }), h('small', { text: i.likes ? `${fmtCount(i.likes)} curtidas` : '' }))));
+    if (!L.children.length && c.items.length) return draw(c.items); if (c.next === null) return; this.talkBusy = true; L.append(spin);
+    try {
+      const r = await this.api.comments(v.id, c.next); if (!here()) return; c.items.push(...r.items); c.next = r.next; this.commentCache.set(v.id, c); draw(r.items);
+      if (!c.items.length) L.append(h('div', { class: 'empty', text: 'Ainda não há comentários.' }));
+    } catch (e) { c.next = null; if (here() && !L.querySelector('.empty')) L.append(h('div', { class: 'empty', text: e.message })); }
+    finally { spin.remove(); this.talkBusy = false; if (this.video && this.leftMode === 'com' && !L.children.length) this.#moreTalk(); }
   }
   #rows(items) {
     const seen = this.right?.seen; if (!seen) return;
@@ -717,14 +770,15 @@ export class Questub {
   #row(v, act) { return h('button', { class: 'qt-row', on: { click: act } }, this.#thumb(v), h('span', {}, h('b', { text: v.title }), h('small', { text: [v.ch, v.views != null ? fmtCount(v.views) + ' views' : null].filter(Boolean).join(' • ') }))); }
 
   /* ---- folhas de opções ---- */
-  /** kind: 'place' | 'curve' | 'shape' | 'look' | 'sound' | 'tune' | null. Chamar de novo com a mesma fecha. */
+  /** kind: 'place' | 'curve' | 'shape' | 'look' | 'sound' | 'tune' | 'quality' | 'speed' | 'env' | null. Chamar de novo com a mesma fecha. */
   panel(kind) {
     const same = this.panelKind === kind, old = this.panelEl; this.panelKind = null; this.panelEl = null;
     if (old && (!kind || same)) { old.classList.add('out'); setTimeout(() => old.remove(), 220); }
-    for (const [b, k] of [[this.volBtn, 'sound'], [this.tuneBtn, 'tune'], [this.curveBtn, 'curve'], [this.modeBtn, 'place']]) b?.classList.toggle('on', !same && (k === kind || (k === 'place' && (kind === 'shape' || kind === 'look'))));
+    const inner = { quality: 'Qualidade', speed: 'Velocidade', env: 'Ambiente' }[kind];
+    for (const [b, k] of [[this.volBtn, 'sound'], [this.tuneBtn, 'tune'], [this.curveBtn, 'curve'], [this.modeBtn, 'place']]) b?.classList.toggle('on', !same && (k === kind || (k === 'place' && (kind === 'shape' || kind === 'look')) || (k === 'tune' && !!inner)));
     if (!kind || same || !this.video) return;
     this.panelKind = kind; const family = TABS.some(([k]) => k === kind);
-    const head = h('div', { class: 'qt-pop-head' }, family ? segmented(TABS, kind, k => this.panel(k)) : h('h4', { text: kind === 'sound' ? 'Som' : 'Ajustes do vídeo' }), iconButton('close', 'Fechar', () => this.panel(null)));
+    const head = h('div', { class: 'qt-pop-head' }, inner ? iconButton('back', 'Voltar aos ajustes', () => this.panel('tune')) : null, family ? segmented(TABS, kind, k => this.panel(k)) : h('h4', { text: inner || (kind === 'sound' ? 'Som' : 'Ajustes') }), iconButton('close', 'Fechar', () => this.panel(null)));
     this.panelEl = h('div', { class: 'qt-pop ' + kind + (old && !same ? ' swap' : ''), role: 'dialog', 'aria-label': 'Opções do vídeo' }, head, h('div', { class: 'qt-pop-body scroll' }, this.#body(kind)));
     old && !same ? old.replaceWith(this.panelEl) : this.playerEl.append(this.panelEl);
   }
@@ -747,9 +801,31 @@ export class Questub {
       row('Luz em volta', toggle(P.aura, 'Luz em volta', v => { P.aura = v; save(); this.#look(); }), 'A cor do vídeo brilha atrás da tela')];
     if (kind === 'sound') return [slider({ label: 'Volume', value: P.volume, onInput: v => this.#volume(v), onChange: save }).el, h('div', { class: 'opts' }, [[0, 'Mudo'], [.3, 'Baixo'], [.65, 'Médio'], [1, 'Alto']].map(([v, l]) => h('button', { class: 'pill' + (v === P.volume ? ' on' : ''), text: l, on: { click: () => { this.#volume(v); save(); this.panel(null); } } }))),
       IOS ? h('p', { text: 'No iPhone, o nível é o dos botões laterais. Aqui, zero silencia o vídeo.' }) : null];
-    const opts = (list, cur, act) => h('div', { class: 'opts' }, list.map(([v, l]) => h('button', { class: 'pill' + (v === cur ? ' on' : ''), text: l, on: { click: e => { for (const b of e.currentTarget.parentNode.children) b.classList.toggle('on', b === e.currentTarget); act(v); save(); } } })));
-    return [h('h5', { text: 'Velocidade' }), opts([.5, .75, 1, 1.25, 1.5, 2].map(r => [r, r === 1 ? 'Normal' : r + 'x']), P.rate, r => { P.rate = r; this.yt?.setPlaybackRate?.(r); }),
-      this.qualityName = h('h5'), opts([['auto', 'Auto'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']], P.quality, q => { P.quality = q; this.#fit(); this.#paintQuality(); }), (this.#paintQuality(), h('p', { text: 'Quem decide a resolução final é o YouTube. Esta opção muda o tamanho do player, que é o que ele usa para decidir.' }))];
+    /** Lista de escolha: uma linha por opção, a atual com o sinal. */
+    const pick = (list, cur, act) => h('div', { class: 'qt-pick' }, list.map(([v, l, note]) => h('button', { class: 'qt-set' + (v === cur ? ' on' : ''), html: icon('check'), 'aria-pressed': String(v === cur), on: { click: e => { for (const b of e.currentTarget.parentNode.children) b.classList.toggle('on', b === e.currentTarget); act(v); save(); } } }, h('b', { text: l }), note ? h('small', { text: note }) : null)));
+    if (kind === 'speed') return pick([.5, .75, 1, 1.25, 1.5, 2].map(r => [r, r === 1 ? 'Normal' : r + 'x']), P.rate, r => { P.rate = r; this.yt?.setPlaybackRate?.(r); });
+    if (kind === 'env') return pick(ENVS, P.env, v => { P.env = v; if (v === 'room' && this.sys.state.mode === 'vr' && !this.sys.box.on) this.sys.setMode('mr'); this.#dusk(); });
+    if (kind === 'quality') return [this.qualityName = h('h5'), pick([['auto', 'Automática'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']], P.quality, q => { P.quality = q; this.#fit(); this.#paintQuality(); }), (this.#paintQuality(), h('p', { text: 'Quem decide a resolução final é o YouTube. Esta opção muda o tamanho do player, que é o que ele usa para decidir.' }))];
+    // Ajustes: a lista do YouTube, com o valor atual à direita.
+    const go = (ic, name, value, to) => h('button', { class: 'qt-set', html: icon(ic), on: { click: () => this.panel(to) } }, h('b', { text: name }), h('span', { text: value }), h('i', { html: icon('forward') })), sw = (ic, name, on, act) => h('div', { class: 'qt-set', html: icon(ic) }, h('b', { text: name }), toggle(on, name, v => { act(v); save(); })), of = (list, v) => list.find(x => x[0] === v)?.[1] || '';
+    return h('div', { class: 'qt-menu' }, sw('cc', 'Legendas', P.cc, v => { P.cc = v; this.#captions(); }), go('gear', 'Qualidade', P.quality === 'auto' ? 'Automática' : P.quality + 'p', 'quality'), go('reload', 'Velocidade', P.rate === 1 ? 'Normal' : P.rate + 'x', 'speed'),
+      sw('curve', 'Tela curva', P.curve > .02, v => { this.#curve(v ? P.bow || .5 : 0); }), go('eye', 'Ambiente', of(ENVS, P.env), 'env'), go('modes', 'Formato', of(SHAPES, P.shape), 'shape'), go('photo', 'Imagem', of(LOOKS, P.look), 'look'), go('cinema', 'Modos de tela', 'Cinema, mundos…', 'place'));
+  }
+  /** Legendas: o player as liga por este módulo. Sem faixa em português, pede a tradução. */
+  #captions() {
+    const p = this.yt, v = this.video; if (!p?.loadModule || !v) return; if (!this.prefs.cc) { try { p.unloadModule('captions'); } catch { /* já estava sem */ } return; }
+    try { p.loadModule('captions'); } catch { return; } let tries = 0;
+    const look = () => {
+      if (this.video !== v || !this.prefs.cc) return; let list = []; try { list = p.getOption('captions', 'tracklist') || []; } catch { /* ainda carregando */ }
+      if (!list.length) { if (++tries < 6) setTimeout(look, 900); else this.sys.hint('Este vídeo não tem legendas.', 2600); return; }
+      const pt = list.find(t => /^pt/.test(t.languageCode)), t = pt || list[0]; try { p.setOption('captions', 'track', pt ? { languageCode: t.languageCode } : { languageCode: t.languageCode, translationLanguage: { languageCode: 'pt', languageName: 'Português' } }); } catch { /* fica a faixa padrão */ }
+    }; setTimeout(look, 900);
+  }
+  /** Ambiente: um véu entre a sala e as janelas. Só com o Questub sozinho na frente. */
+  #dusk() {
+    const { sys, win } = this, E = this.prefs.env, alone = !!win && !win.minimized && !win.mini && !win.theater && !sys.state.game && !sys.wm.visible.some(w => w !== win && !w.mini), on = this.watching && this.started && this.playing;
+    const a = !alone || E === 'room' ? 0 : E === 'light' ? .66 : E === 'dark' ? (on ? .9 : .76) : on ? .64 : 0; if (a === this.duskA && E === this.duskE) return; this.duskA = a; this.duskE = E;
+    this.veil.classList.toggle('light', E === 'light'); this.veil.style.opacity = a;
   }
   /** Onde o vídeo aparece: janela, só o vídeo, miniatura ou uma das salas do cinema. */
   place(id) {
@@ -777,7 +853,7 @@ export class Questub {
   /** Ajusta o iframe à área livre. O tamanho interno segue a qualidade pedida; a escala o encaixa e, nos formatos, recorta as faixas. */
   #fit() {
     if (!this.win || !this.video) return;
-    const W = this.screen.clientWidth, H = this.screen.clientHeight;
+    const W = this.area?.w || this.screen.clientWidth, H = this.area?.h || this.screen.clientHeight;      // a conta sai do destino, não do meio da animação
     if (!W || !H) return;
     const ar = this.ratio, w = Math.min(W, H * ar), hh = w / ar, tall = this.prefs.shape === 'auto' && this.#tall, own = tall ? 9 / 16 : 16 / 9;
     this.box = { w, h: hh }; this.frame.style.width = w + 'px'; this.frame.style.height = hh + 'px';
@@ -792,15 +868,17 @@ export class Questub {
     this.frame.style.clipPath = on ? `path('${bent(w, hh, k)}')` : ''; this.playerEl.classList.toggle('bent', on);
     this.rim.innerHTML = on ? `<svg viewBox="0 0 ${w} ${hh}" preserveAspectRatio="none"><path d="M0 0Q${w / 2} ${2 * k} ${w} 0M0 ${hh}Q${w / 2} ${hh - 2 * k} ${w} ${hh}"/></svg>` : '';
   }
-  #curve(v) { this.prefs.curve = v; this.win.el.style.setProperty('--curve', (v * 2).toFixed(3)); }
+  #curve(v) { this.prefs.curve = v; if (v > .02) this.prefs.bow = v; this.win.el.style.setProperty('--curve', (v * 2).toFixed(3)); }
 
   #update(dt = .016) {
     const now = performance.now();
-    if (!this.video) {
+    if (now - (this.duskT || 0) > 250) { this.duskT = now; this.#dusk(); document.body.classList.toggle('qt-on', this.watching && !this.win.minimized && !this.win.mini && this.sys.handy); this.clock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); if (this.watching && !this.win.theater && !this.win.mini && !this.idle && this.crowd !== (!this.sys.view.portrait && this.sys.wm.visible.some(w => w !== this.win && !w.mini))) { this.#lay(); this.#fit(); } }
+    if (!this.watching) {
       const H = this.hero; this.#peek(now);
       if (H && !this.win.minimized) { H.t += dt * 1000; if (H.el.querySelector('.qt-slide.hover')) H.t = Math.min(H.t, HERO_MS - 1500); if (H.t > HERO_MS && this.scroller.scrollTop < H.el.offsetHeight) this.#slide((H.at + 1) % H.slides.length); }
-      return;
+      if (!this.video) return;
     }
+    this.#lean(dt);
     if (Math.abs(this.bend - this.prefs.curve) > .002) { const e = calm() ? 1 : 1 - Math.exp(-dt * 9); this.bend += (this.prefs.curve - this.bend) * e; if (Math.abs(this.bend - this.prefs.curve) < .003) this.bend = this.prefs.curve; this.#bendTo(); }
     if (!this.yt?.getCurrentTime) return;
     this.#watchIdle(now, dt); this.#mark();
@@ -814,42 +892,34 @@ export class Questub {
     const t = this.yt.getCurrentTime() || 0, d = this.yt.getDuration() || 0;
     if (d && !this.video.live) { if (this.seek.max !== d) { this.seek.setMax(d); this.tEnd.textContent = fmtTime(d); } this.seek.setBuffer(this.yt.getVideoLoadedFraction?.() || 0); }
     if (!this.seek.dragging && !this.#seeking(now)) { this.seek.set(this.video.live ? this.seek.max : t); this.tNow.textContent = fmtTime(t); }
-    if (this.win.mini) this.miniLine.style.width = this.progress * 100 + '%';
-    if (this.prefs.aura && !this.win.theater) {                       // a cor do vídeo brilha atrás da janela
+    if (this.win.mini || this.corner) this.miniLine.style.width = this.progress * 100 + '%';
+    if (this.prefs.aura && !this.win.theater && !this.corner) {                       // a cor do vídeo brilha atrás da janela
       const [l, r] = this.light.at(.25, this.progress, this.playing), c = (v, a) => `rgba(${v.map(x => Math.round(clamp(x, 0, 255))).join()}, ${a})`;
       this.aura.style.background = `radial-gradient(closest-side, ${c(l, .42)}, ${c(l, .14)} 55%, transparent) 0 0 / 70% 100% no-repeat, radial-gradient(closest-side, ${c(r, .42)}, ${c(r, .14)} 55%, transparent) 100% 0 / 70% 100% no-repeat`;
     }
   }
 
-  back() {
-    this.#stop();
-    // A grade continua montada; só devolve a posição da rolagem. Nenhuma chamada à API.
-    if (this.current?.local && (this.view === 'history' || this.view === 'subs')) return this.go(this.view);
-    if (this.view === 'home' && this.cat === 'all' && this.current) this.#top(this.current.shown);      // o que acabou de ser visto entra em "Continuar assistindo"
-    this.scroller.scrollTop = this.current?.scroll || 0; this.#moveMark();
-    this.current?.save();
-  }
   #stop() {
     this.#mark(true); this.#endOff(); if (this.win.theater) this.sys.setTheater(null);
-    this.#setIdle(false); if (this.win.mini) this.mini(false);
+    this.#setIdle(false); if (this.win.mini) this.mini(false); this.turn(null); const small = this.corner; this.corner = false; this.win.el.classList.remove('corner');
     this.panel(null); this.screen.querySelector('.qt-resume')?.remove();
     clearTimeout(this.watchT);
     this.yt?.stopVideo?.(); this.video = null; this.needTap = this.needStart = this.asked = false; this.soundTip.hidden = true; this.playing = false;
-    this.win.el.classList.remove('playing'); if (!calm()) { this.browse.classList.remove('enter'); void this.browse.offsetWidth; this.browse.classList.add('enter'); }
+    this.win.el.classList.remove('playing'); this.#lay(); if (!calm() && !small) this.#enter();
   }
   #dispose() {
-    this.#mark(true); this.#endOff(); this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); clearTimeout(this.lockT); this.#setIdle(false); this.panel(null);
+    this.#mark(true); this.#endOff(); this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); clearTimeout(this.lockT); this.#setIdle(false); this.panel(null); this.turn(null); this.corner = false; this.win.el.classList.remove('corner', 'crowd', 'ctl', 'small'); this.veil.style.opacity = this.duskA = 0; document.body.classList.remove('qt-on');
     // Som liberado: o player fica guardado com a janela, e da próxima vez o vídeo já abre com som.
     if (this.soundOk === true && this.yt?.loadVideoById) { try { this.yt.stopVideo(); } catch { /* player ocupado */ } this.poster.classList.add('off'); this.win.el.classList.remove('playing'); }
     else { this.soundOk = undefined; try { this.yt?.destroy?.(); } catch { /* player já removido */ } this.yt = null; this.shell = null; }
-    this.needTap = this.needStart = this.playing = this.started = false; this.video = null; this.win = null; this.current?.save(); this.current = null; this.hero = null; this.peeked = null; this.panelEl = null; this.panelKind = null; this.idle = false; clearTimeout(this.idleT); this.rightMode = 'rel';
+    this.needTap = this.needStart = this.playing = this.started = false; this.video = null; this.win = null; this.current?.save(); this.current = null; this.hero = null; this.peeked = null; this.panelEl = null; this.panelKind = null; this.idle = false; clearTimeout(this.idleT);
   }
 
   /** Pedido por voz: abre, pesquisa e, com play, já toca o primeiro resultado. */
   async ask(q, { play = false } = {}) {
     if (!this.win) this.open(); if (!this.win) return false;
     if (this.win.minimized || this.win.mini) this.sys.wm.open({ id: 'questub' });
-    if (this.video) this.back(); this.search.set(q); await this.#submit(q); if (!play || this.video) return true;
+    if (this.watching) this.back(); this.search.set(q); await this.#submit(q); if (!play || this.watching) return true;
     const feed = this.current; for (let i = 0; i < 40 && this.current === feed && !feed.shown.length; i++) await new Promise(r => setTimeout(r, 200));
     if (this.current === feed && feed.shown[0]) this.play(feed.shown[0]); return true;
   }

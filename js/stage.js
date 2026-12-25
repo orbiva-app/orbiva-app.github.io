@@ -57,7 +57,7 @@ export class Stage {
   /** Quem está mais perto fica na frente; no empate, a janela em uso. A mira segue esta mesma ordem. */
   #sort(live, camera) {
     if (camera) for (const o of live) o.z = o.position.distanceTo(camera.position);
-    const top = o => o.z - (o.element.classList.contains('focus') ? .03 : 0);
+    const top = o => o.z - (o.element.classList.contains('focus') ? .03 : 0) - (o.front || 0) * 99;      // front: folhas, sempre na frente
     live.sort((a, b) => top(b) - top(a) || a.id - b.id); const key = live.map(o => o.id).join();
     if (key !== this.order) { this.order = key; live.forEach((o, i) => { o.rank = i + 1; o.element.style.zIndex = o.rank; if (o.twin) o.twin.el.style.zIndex = o.rank; }); }
   }

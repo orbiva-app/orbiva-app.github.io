@@ -23,7 +23,9 @@ export class Voice {
     const r = new SR(); r.lang = 'pt-BR'; r.onstart = () => { Voice.granted = true; r.abort(); }; r.onerror = () => {}; try { r.start(); } catch { /* sem permissão */ }
   }
   constructor(sys) { this.sys = sys; this.SR = window.SpeechRecognition || window.webkitSpeechRecognition; }
-  open() {
+  /** take: em vez de obedecer, entrega o que foi dito (a busca do Questub usa assim). */
+  open(take = null) {
+    this.take = typeof take === 'function' ? take : null;
     if (!this.SR) return this.#card('Sem comando de voz aqui', TIPS.noSpeech, false);
     if (this.sys.box.on && !Voice.granted) return this.#card('O microfone não foi liberado', 'Ligue “Usar comando de voz” na tela de entrada do VR Box.', false);
     if (this.rec) return this.stop(); this.#listen();
@@ -37,14 +39,14 @@ export class Voice {
     const { sys } = this, rec = this.rec = new this.SR(); let last = '', done = false; rec.lang = 'pt-BR'; rec.interimResults = true; rec.maxAlternatives = 3; rec.continuous = false;
     const qt = sys.apps.questub; this.wasPlaying = qt.playing === true; if (this.wasPlaying) qt.yt?.pauseVideo?.();             // o som do vídeo confundiria o microfone
     const finish = alts => { if (done) return; done = true; this.#run(alts); };
-    rec.onstart = () => { Voice.granted = true; sys.sound.play('open'); this.#chip('Estou ouvindo…', 'live'); this.sub.textContent = `Diga, por exemplo: “${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}”`; };
+    rec.onstart = () => { Voice.granted = true; sys.sound.play('open'); this.#chip('Estou ouvindo…', 'live'); this.sub.textContent = this.take ? 'Diga o que você quer ver' : `Diga, por exemplo: “${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}”`; };
     rec.onresult = e => { const r = e.results[e.results.length - 1]; last = r[0].transcript; this.#chip(last, 'live'); this.sub.textContent = ''; if (r.isFinal) finish([...r].map(a => a.transcript)); };
     rec.onerror = e => {
-      done = true; this.#resume(); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.#hide(); this.#card('Toque para falar', e.error === 'not-allowed' ? 'O celular pede um toque com o dedo e a permissão do microfone. O que você falar é transcrito pelo serviço de ditado do navegador.' : TIPS.speechOff, true); }
-      else { this.#chip(e.error === 'no-speech' ? 'Não ouvi nada' : e.error === 'network' ? 'Sem internet para reconhecer a fala' : 'O microfone parou'); this.sub.textContent = 'Toque no microfone para tentar de novo.'; this.#hide(2600); }
+      done = true; this.#resume(); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.#hide(); this.#card('Liberar o microfone', e.error === 'not-allowed' ? 'Só na primeira vez, o celular pede um toque de verdade na tela para liberar o microfone. O que você falar é transcrito pelo serviço de ditado do navegador.' : TIPS.speechOff, true); }
+      else { this.#chip(e.error === 'no-speech' ? 'Não ouvi nada' : e.error === 'network' ? 'Sem internet para reconhecer a fala' : 'O microfone parou'); this.sub.textContent = 'Escolha Voz no menu para tentar de novo.'; this.#hide(2600); }
     };
     rec.onend = () => { if (this.rec === rec) this.rec = null; if (!done && last) finish([last]); else if (!done) { this.#resume(); this.#hide(300); } };
-    try { rec.start(); this.#chip('Ligando o microfone…'); this.sub.textContent = ''; clearTimeout(this.limit); this.limit = setTimeout(() => this.rec === rec && rec.stop(), 9000); } catch (e) { console.info('[voz]', e); this.rec = null; this.#resume(); this.#hide(); this.#card('Toque para falar', 'O navegador pede um toque com o dedo para ligar o microfone.', true); }
+    try { rec.start(); this.#chip('Ligando o microfone…'); this.sub.textContent = ''; clearTimeout(this.limit); this.limit = setTimeout(() => this.rec === rec && rec.stop(), 9000); } catch (e) { console.info('[voz]', e); this.rec = null; this.#resume(); this.#hide(); this.#card('Liberar o microfone', 'Só na primeira vez, o navegador pede um toque de verdade na tela para ligar o microfone.', true); }
   }
   #resume() { if (this.wasPlaying) this.sys.apps.questub.yt?.playVideo?.(); this.wasPlaying = false; }
   stop() { this.rec?.stop(); }
@@ -52,11 +54,12 @@ export class Voice {
     if (this.sys.box.on) { this.#chip(talk ? 'O microfone não foi liberado' : title, 'bad'); this.sub.textContent = talk ? 'Ligue “Usar comando de voz” na tela de entrada do VR Box.' : text; this.#hide(5200); return; }
     this.sheet?.close(); const close = () => { this.sheet?.close(); this.sheet = null; };
     this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': title }, h('header', {}, h('span', { class: 'app-ic g-red', html: art('voice') }), h('h2', { text: title }), iconButton('close', 'Fechar', close)), h('p', { text }),
-      talk ? h('button', { class: 'btn primary big', text: 'Falar agora', on: { click: () => { close(); this.#listen(); } } }) : h('button', { class: 'btn primary big', text: 'Entendi', on: { click: close } })));
+      talk ? h('button', { class: 'btn primary big', text: 'Falar agora', data: { touchOnly: 'Só o primeiro uso do microfone precisa disso. Depois, basta pinçar.' }, on: { click: () => { close(); this.#listen(); } } }) : h('button', { class: 'btn primary big', text: 'Entendi', on: { click: close } })));
   }
 
   /** Tenta cada transcrição até uma virar comando. */
   #run(alts) {
+    if (this.take) { const q = alts[0].trim(); this.take(q); this.take = null; this.#chip(`Pesquisando “${q}”`, 'ok'); this.sub.textContent = ''; this.sys.sound.play('snap'); this.#hide(2000); this.#resume(); return; }
     for (const said of alts) { const ok = this.command(said); if (ok) { this.#chip(ok, 'ok'); this.sub.textContent = `“${said.trim()}”`; this.sys.sound.play('snap'); this.#hide(2200); this.wasPlaying = false; return; } }
     this.#resume(); this.#chip('Não entendi esse pedido', 'bad'); this.sub.textContent = `“${alts[0].trim()}”. Tente: ${EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)]}`; this.#hide(4200);
   }

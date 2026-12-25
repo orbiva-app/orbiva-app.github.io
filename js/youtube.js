@@ -95,6 +95,12 @@ export class YouTubeAPI {
     const r = await this.call('search', { part: 'snippet', type: 'video', videoEmbeddable: 'true', safeSearch: 'moderate', regionCode: 'BR', relevanceLanguage: 'pt', maxResults: 50, fields: 'nextPageToken,items/id/videoId', ...params, pageToken });
     return { items: await this.byIds(r.items.map(i => i.id.videoId).filter(Boolean)), next: r.nextPageToken || null };
   }
+  /** Descrição, curtidas e comentários de um vídeo: 1 unidade, guardada enquanto a página viver. */
+  async about(id) {
+    const had = (this.abouts ??= new Map()).get(id); if (had) return had;
+    const r = await this.call('videos', { part: 'snippet,statistics', id, hl: 'pt_BR', fields: 'items(snippet/description,statistics(likeCount,commentCount))' }), it = r.items?.[0] || {}, n = v => (v == null ? null : +v);
+    const o = { text: it.snippet?.description || '', likes: n(it.statistics?.likeCount), talk: n(it.statistics?.commentCount) }; this.abouts.set(id, o); return o;
+  }
   async byIds(ids) {
     if (!ids.length) return [];
     const r = await this.call('videos', { part: 'snippet,contentDetails,statistics', id: ids.slice(0, 50).join(','), hl: 'pt_BR', maxResults: 50, fields: VIDEO_FIELDS });

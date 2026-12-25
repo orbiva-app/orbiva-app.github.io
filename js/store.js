@@ -64,7 +64,7 @@ export class Store {
     return h('div', { class: 'st-page' }, h('div', { class: 'st-back' }, iconButton('back', 'Voltar para a Loja', () => { this.page = null; this.#paint(); })), this.#art(a),
       h('div', { class: 'st-cap' }, this.#icon(a), h('div', {}, h('b', { text: a.title }), h('span', { text: a.note })), this.#button(a, true)),
       h('p', { text: a.text }), a.how ? h('div', { class: 'st-how' }, h('h3', { text: 'Como usar' }), h('ol', {}, a.how.map(t => h('li', { text: t })))) : null,
-      h('div', { class: 'st-facts' }, [['Preço', 'Grátis'], ['Categoria', a.group], ['Usa', a.group === 'Na sua sala' || a.how?.some(t => /Escaneie/.test(t)) ? 'Mãos, dedo e sala escaneada' : 'Mãos ou dedo']].map(([t, v]) => h('div', {}, h('small', { text: t }), h('b', { text: v })))),
+      h('div', { class: 'st-facts' }, [['Preço', 'Grátis'], ['Categoria', a.group], ['Usa', a.group === 'Na sua sala' || a.how?.some(t => /Escaneie/.test(t)) ? 'Suas mãos e a sala escaneada' : 'Só as suas mãos']].map(([t, v]) => h('div', {}, h('small', { text: t }), h('b', { text: v })))),
       on ? h('button', { class: 'btn danger', html: icon('trash'), on: { click: () => this.remove(a) } }, 'Remover') : null);
   }
 }

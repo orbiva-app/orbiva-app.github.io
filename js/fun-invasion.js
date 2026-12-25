@@ -7,7 +7,7 @@ import { Play, clamp, col, ease, TAU } from './kit.js';
 const TYPES = { bolha: { r: .16, hp: 1, v: .42, c: '#a35bff', pts: 10 }, veloz: { r: .12, hp: 1, v: .85, c: '#ff5aa8', pts: 20 }, forte: { r: .25, hp: 4, v: .30, c: '#3bbf7a', pts: 35 }, magico: { r: .16, hp: 2, v: .45, c: '#35c6ff', pts: 30 }, chefe: { r: .48, hp: 26, v: .20, c: '#ff7a2a', pts: 250 } };
 
 export class Invasion extends Play {
-  constructor(sys) { super(sys, { id: 'invasion', title: 'Invasão na Sala', icon: 'ghost', color: 'g-violet', tips: [['Atirar', 'Mire com a mão e pince. Com o dedo, toque no monstro.'], ['Olhe em volta', 'Eles saem de trás dos móveis e das paredes. As setas mostram de que lado vêm.'], ['Onda de choque', 'Cada dez acertos carregam. Feche as duas mãos ou toque no botão para empurrar todos.']] }); this.level = store.get('invasion.level', 'normal'); }
+  constructor(sys) { super(sys, { id: 'invasion', title: 'Invasão na Sala', icon: 'ghost', color: 'g-violet', tips: [['Atirar', 'Mire com a mão e pince. Com o dedo, toque no monstro.'], ['Olhe em volta', 'Eles saem de trás dos móveis e das paredes. As setas mostram de que lado vêm.'], ['Onda de choque', 'Cada dez acertos carregam. Feche as duas mãos ou escolha o botão para empurrar todos.']] }); this.level = store.get('invasion.level', 'normal'); }
   options() { return [segmented([['easy', 'Fácil'], ['normal', 'Normal'], ['hard', 'Difícil']], this.level, v => { this.level = v; store.set('invasion.level', v); })]; }
   extras() { this.arrows = Array.from({ length: 6 }, () => h('div', { class: 'garrow', style: { opacity: 0 } })); this.boom = this.bar([['boom', 'flame', 'Onda']], '', () => this.#shock(), { toggle: false }); return [...this.arrows, this.boom]; }
   build() {

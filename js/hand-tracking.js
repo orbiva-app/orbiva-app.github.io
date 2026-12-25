@@ -264,7 +264,7 @@ class HandEngine {
     if (this.flying && this.mode === 'worker' && this.delegate === 'GPU' && this.trial && now - this.lastSent > 8000) { this.busy = false; this.flying = 0; this.#swap('CPU', null, 'CPU'); return; }
     if (this.asleep || this.mode === 'off' || this.busy || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastFrame) return;
     // Na thread principal, a detecção divide tempo com a interface: espaça conforme o custo dela.
-    const gap = this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
+    const gap = this.slow ? this.slow : this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
     if (now - this.lastSent < gap) return;
     this.lastFrame = v.currentTime; this.lastSent = now; this.flying++; this.busy = this.mode === 'main' || this.flying > 1;
     if (this.caps.size > 8) this.caps.clear(); this.caps.set(now, now - this.cap < 400 ? this.cap : now - 45);
@@ -649,7 +649,9 @@ export class HandTracker {
 
   start(opts) { return this.engine.start(opts); }
   /** Trava temporária (cinema): a câmera segue ligada, mas nenhuma mão é procurada. */
-  setLocked(on) { this.locked = on; if (on) for (const h of this.hands) { if (h.visible) h.lose(); h.events.length = 0; } }
+  setLocked(on) { this.locked = on; if (on) this.setRest(false); if (on) for (const h of this.hands) { if (h.visible) h.lose(); h.events.length = 0; } }
+  /** Descanso (cinema): procura a mão poucas vezes por segundo, só para perceber um chamado. */
+  setRest(on) { this.engine.slow = on === true ? 110 : on || 0; }
   /** O app saiu da tela ou voltou: as mãos recomeçam do zero, nunca de onde estavam. */
   sleep() { this.engine.sleep(); this.forget(); }
   wake() { this.forget(); this.engine.wake(); }

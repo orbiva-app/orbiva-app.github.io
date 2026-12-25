@@ -5,6 +5,7 @@
  */
 import { h, icon } from './window-manager.js';
 import { tunePinch } from './hand-tracking.js';
+import { openSheet } from './cards.js';
 
 export const TOUR_VERSION = 1;
 const TAU = Math.PI * 2;
@@ -150,15 +151,13 @@ const SCENES = {
     for (let i = 0; i < 6; i++) p.box(160 + i * 14, 262, 9, 17, 3, i < ammo ? '#6fd8ff' : 'rgba(255,255,255,.14)');
     p.text(down > .3 ? 'mão para baixo: recarrega' : 'polegar baixou: atira', 200, 250, 12, 'rgba(160,215,255,.95)', 700);
   },
-  touch(p, t) {
-    t %= 7.5; const { g } = p, ph = Math.floor(t / 2.5), u = t - ph * 2.5, x0 = 62, y0 = 70, w = 276, hh = 140, sw = ph === 1 ? Math.sin(seg(u, .4, 2.1) * Math.PI) * 60 : 0;
-    p.box(x0 - 7, y0 - 7, w + 14, hh + 14, 27, '#0b0e15', 'rgba(255,255,255,.5)', 2); g.save(); g.beginPath(); g.roundRect(x0, y0, w, hh, 21); g.clip(); p.box(x0, y0, w, hh, 0, p.grad(0, y0, 0, y0 + hh, '#39507c', '#c4688a', '#ffb77a'));
-    g.fillStyle = '#33225a'; g.beginPath(); g.moveTo(x0, y0 + hh); for (let x = 0; x <= w; x += 8) g.lineTo(x0 + x, y0 + hh * .74 + Math.sin((x - sw * 1.4) * .035) * 9); g.lineTo(x0 + w, y0 + hh); g.fill();
-    const hot = ph === 0 && u > .8 && u < 1.6 ? 1 : 0; p.panel(x0 + 72 + sw, y0 + 44, 132, 44, 17); for (let i = 0; i < 3; i++) p.app(x0 + 98 + sw + i * 40, y0 + 66, 28, ...APPS[i], i === 1 ? hot : 0, i === 1 && u > .95 && u < 1.2 ? hot : 0); g.restore();
-    const hb = ph === 2 ? pulse(u, .8, 1) : 0; p.box(x0 + 11, y0 + 11, 25, 25, 13, `rgba(${ph === 2 ? '70,150,255' : '16,20,28'},.8)`, 'rgba(255,255,255,.55)'); p.box(x0 + 17, y0 + 19, 13, 8, 4, null, '#fff', 1.5); p.wave(x0 + 23, y0 + 23, hb, 36);
-    const [fx, fy] = ph === 0 ? [x0 + 138, y0 + 66] : ph === 1 ? [x0 + 108 + sw, y0 + 112] : [x0 + 23, y0 + 23], pr = ph === 1 ? seg(u, .2, .4) - seg(u, 2.1, 2.3) : seg(u, .5, .8) - seg(u, 1.2, 1.5); if (ph === 0) p.wave(fx, fy, pulse(u, .85, .7), 40);
-    g.beginPath(); g.arc(fx, fy, mix(18, 13, pr), 0, TAU); g.fillStyle = `rgba(255,255,255,${.18 + pr * .42})`; g.fill(); g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 2; g.stroke();
-    p.text(['toque nos botões', 'arraste para olhar em volta', 'botão do menu'][ph], 200, 246, 13, 'rgba(160,215,255,.95)', 700);
+  /** Num jogo: a palma aberta traz o painel de pausa. */
+  pause(p, t) {
+    t %= 5; const up = seg(t, .3, .9) - seg(t, 4.4, 5), hold = clamp((t - 1) / .9), open = seg(t, 1.9, 2.3) - seg(t, 4.3, 4.7), { g } = p;
+    for (let i = 0; i < 4; i++) { const k = ((Math.min(t, 1.9) * .34 + i / 4) % 1), x = 200 + (i % 2 ? 1 : -1) * (30 + k * 110), y = 70 - k * 26, s = 12 + k * 30; g.save(); g.globalAlpha = (1 - open * .75) * Math.min(1, k * 4); p.box(x - s / 2, y - s / 2, s, s, s * .24, p.grad(x, y - s / 2, x, y + s / 2, ...(i % 2 ? APPS[0] : APPS[2])), 'rgba(255,255,255,.4)'); g.restore(); }
+    if (open > 0) { g.save(); g.globalAlpha = open; const w = 176, hh = 92, y = 78 - open * 12; p.panel(200 - w / 2, y - hh / 2, w, hh, 16); p.text('Pausado', 200, y - 20, 15, '#fff', 700); p.box(200 - 68, y - 8, 136, 24, 12, p.grad(0, y - 8, 0, y + 16, '#4d9dff', '#1d63e8')); p.text('Continuar', 200, y + 8, 11, '#fff', 700); p.box(200 - 68, y + 21, 64, 15, 7, 'rgba(255,255,255,.18)'); p.box(204, y + 21, 64, 15, 7, 'rgba(255,255,255,.18)'); g.restore(); }
+    const H = p.hand(POSES.open, 200, 236 - up * 22, 72, [.05, Math.PI + .12, .04], { lit: hold >= 1 && t < 2.3 ? 1 : 0, alpha: Math.max(.05, up) });
+    if (t > 1 && t < 2.5) { const [x, y] = H.palm, a = t < 1.9 ? 1 : 1 - seg(t, 1.9, 2.4); g.beginPath(); g.arc(x, y - 6, 26, 0, TAU); g.strokeStyle = `rgba(255,255,255,${.22 * a})`; g.lineWidth = 5; g.stroke(); g.beginPath(); g.arc(x, y - 6, 26, -Math.PI / 2, -Math.PI / 2 + TAU * hold); g.strokeStyle = `rgba(140,208,255,${a})`; g.stroke(); }
   },
 };
 
@@ -170,24 +169,24 @@ const LESSONS = [
   { id: 'menu', title: 'Abra o menu', text: 'Mostre a palma aberta para a câmera por um instante. Também vale segurar a pinça no vazio.', ask: 'Mostre a palma aberta', done: 'Menu aberto' },
   { id: 'mode', title: 'Troque de ambiente', text: 'Toque duas vezes na palma de uma mão com o indicador da outra. A sua sala vira a sala virtual, e vice-versa.' },
   { id: 'gun', title: 'No jogo de tiro', text: 'Faça uma arminha com a mão. Baixe o polegar para atirar e aponte a mão para baixo para recarregar.' },
-  { id: 'touch', title: 'O dedo também funciona', text: 'Tudo aceita toque na tela. Com dois dedos, a janela vem para perto ou vai para longe.' },
+  { id: 'pause', title: 'Pause só com a mão', text: 'Em qualquer jogo, mostre a palma aberta por um segundo. O painel de pausa aparece na sua frente e você escolhe com a pinça.' },
 ];
-const SHEET = [['aim', 1.4, 'Mirar', 'Aponte a mão'], ['pinch', 1.1, 'Clicar', 'Pince e solte'], ['scroll', 1.5, 'Rolar', 'Pince e arraste'], ['window', 1.6, 'Mover janela', 'Pince a barra branca'], ['menu', 2.9, 'Menu', 'Palma aberta'], ['mode', 2.2, 'Trocar ambiente', 'Dois toques na palma'], ['gun', .85, 'Atirar', 'Baixe o polegar'], ['touch', 1, 'Tela', 'Toque com o dedo']];
+const SHEET = [['aim', 1.4, 'Mirar', 'Aponte a mão'], ['pinch', 1.1, 'Clicar', 'Pince e solte'], ['scroll', 1.5, 'Rolar', 'Pince e arraste'], ['window', 1.6, 'Mover janela', 'Pince a barra branca'], ['menu', 2.9, 'Menu', 'Palma aberta'], ['mode', 2.2, 'Trocar ambiente', 'Dois toques na palma'], ['gun', .85, 'Atirar', 'Baixe o polegar'], ['pause', 3, 'Pausar o jogo', 'Palma aberta']];
 
 /* ------------------------------------------------------------------ tutorial */
 
 export class Tour {
-  constructor(sys) { this.sys = sys; this.el = document.getElementById('tour'); this.stage = null; }
+  constructor(sys) { this.sys = sys; this.stage = null; }
   get active() { return !!this.stage; }
 
   run(from = 0) {
     this.stage = 'lesson'; document.body.classList.add('touring');
-    const { el } = this; el.hidden = false; this.canvas = h('canvas', { class: 'tour-stage', 'aria-hidden': 'true' }); this.painter = new Painter(this.canvas);
+    this.canvas = h('canvas', { class: 'tour-stage', 'aria-hidden': 'true' }); this.painter = new Painter(this.canvas);
     this.count = h('span', { class: 'tour-count' }); this.h2 = h('h2'); this.p = h('p'); this.tryBox = h('div', { class: 'tour-try', role: 'status' });
     this.back = h('button', { class: 'btn', text: 'Voltar', on: { click: () => this.#go(-1) } }); this.next = h('button', { class: 'btn primary', on: { click: () => this.#go(1) } });
     this.dots = h('div', { class: 'tour-dots', 'aria-hidden': 'true' }, LESSONS.map(() => h('i')));
     this.text = h('div', { class: 'tour-text' }, this.count, this.h2, this.p, this.tryBox); this.body = h('div', { class: 'tour-body' }, this.canvas, this.text);
-    el.replaceChildren(h('div', { class: 'tour' }, h('div', { class: 'tour-top' }, this.dots, h('button', { class: 'btn ghost', text: 'Pular tutorial', on: { click: () => this.finish() } })), this.body, h('div', { class: 'tour-nav' }, this.back, this.next)));
+    this.card = openSheet(h('div', { class: 'tour' }, h('div', { class: 'tour-top' }, this.dots, h('button', { class: 'btn ghost', text: 'Pular tutorial', on: { click: () => this.finish() } })), this.body, h('div', { class: 'tour-nav' }, this.back, this.next)), { cls: 'tour-card', size: up => (up ? { w: 480, h: 800 } : { w: 920, h: 440 }) });
     this.tick = dt => this.#update(dt); this.sys.updaters.add(this.tick); this.#show(from);
     return new Promise(r => { this.resolve = r; });
   }
@@ -196,7 +195,7 @@ export class Tour {
     if (i >= this.total) return this.#summary();
     if (this.sheet) { this.sheet.remove(); this.sheet = null; this.body.hidden = false; }
     const L = this.L = LESSONS[i]; this.i = i; this.t = 0; this.ok = false; this.n = 0; this.mins = []; this.high = 0; this.low = 9; this.from = null;
-    this.count.textContent = `${i + 1} de ${this.total}`; this.h2.textContent = L.title; this.p.textContent = this.sys.box.on ? L.text.replace('atrás do celular', 'na frente do óculos') : L.text; this.dots.lastChild.style.display = this.sys.box.on ? 'none' : ''; this.back.disabled = !i; this.next.textContent = i === this.total - 1 ? 'Ver resumo' : 'Próximo';
+    this.count.textContent = `${i + 1} de ${this.total}`; this.h2.textContent = L.title; this.p.textContent = this.sys.box.on ? L.text.replace('atrás do celular', 'na frente do óculos') : L.text; this.back.disabled = !i; this.next.textContent = i === this.total - 1 ? 'Ver resumo' : 'Próximo';
     [...this.dots.children].forEach((d, k) => { d.className = k < i ? 'was' : k === i ? 'on' : ''; });
     this.text.classList.remove('in'); void this.text.offsetWidth; this.text.classList.add('in'); this.canvas.classList.remove('in'); void this.canvas.offsetWidth; this.canvas.classList.add('in');
     this._try = ''; this.#paintTry(); if (i) this.sys.sound.play('pop');
@@ -246,8 +245,7 @@ export class Tour {
     return false;
   }
 
-  /** A última lição fala do dedo na tela: no VR Box ela não existe. */
-  get total() { return LESSONS.length - (this.sys.box.on ? 1 : 0); }
+  get total() { return LESSONS.length; }
   #summary() {
     this.i = this.total; this.stage = 'summary'; this.body.hidden = true; this.sheet?.remove(); [...this.dots.children].forEach(d => { d.className = 'was'; });
     const cells = SHEET.slice(0, this.total).map(([id, t, a, b], i) => { const c = h('canvas'); queueMicrotask(() => { const q = new Painter(c); q.begin(c.clientWidth || 130, c.clientHeight || 98, t); SCENES[id](q, t); }); return h('div', { class: 'tour-cell', style: { '--i': i } }, c, h('b', { text: a }), h('small', { text: b })); });
@@ -258,6 +256,6 @@ export class Tour {
     if (this.stage === 'summary') { if (d > 0) return this.finish(); this.stage = 'lesson'; return this.#show(this.total - 1); }
     if (this.stage === 'lesson') this.#show(this.i + d);
   }
-  finish() { clearTimeout(this.auto); this.sys.updaters.delete(this.tick); this.sys.set('tour', TOUR_VERSION); this.sheet = null; this.el.firstChild?.classList.add('out'); this.stage = 'leaving'; setTimeout(() => { this.#close(); this.resolve?.(); this.resolve = null; }, 320); }
-  #close() { this.stage = null; this.el.hidden = true; this.el.replaceChildren(); document.body.classList.remove('touring'); }
+  finish() { clearTimeout(this.auto); this.sys.updaters.delete(this.tick); this.sys.set('tour', TOUR_VERSION); this.sheet = null; this.card?.close(); this.card = null; this.stage = 'leaving'; setTimeout(() => { this.#close(); this.resolve?.(); this.resolve = null; }, 320); }
+  #close() { this.stage = null; document.body.classList.remove('touring'); }
 }

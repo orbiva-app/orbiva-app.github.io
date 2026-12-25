@@ -27,7 +27,7 @@ const PT_MM = 6.04;                                   // pontos por milímetro n
 const LENS_MM = 40;                                   // da lente até a tela
 const NEAR = .04, FAR = 420, EDGE = 1.2;              // EDGE: até onde vale desenhar, em tangente (50°)
 const BOARD = { dist: 1.12, wide: 1.32 };             // quadro de avisos: distância em metros e largura em radianos
-const HUD = ['#hud', '#arena-hud', '#scan-hud', '#sheets', '#tour', '#toasts', '#cine-tip', '#cine-sheet', '.voice-chip', '#dream'];
+const HUD = ['#hud', '#arena-hud', '#scan-hud', '#toasts', '#cine-tip', '.voice-chip', '#dream'];
 const SETTLE_S = 7;                                   // tempo para encaixar o celular antes de começar
 const HANDS_REST_MS = 1600;
 const UPRIGHT_S = 6, WAIT_S = 30;                     // celular em pé até sair sozinho: depois de usar e antes de começar
@@ -207,7 +207,7 @@ export class VrBox {
   #nearHud() { const p = this.hud(this.sys.view.W / 2, this.sys.view.H / 2), { W, H } = this._full; return p && Math.abs(p.x - W / 2) < W * .56 && Math.abs(p.y - H / 2) < H * .6 && (p.x < W * .2 || p.x > W * .8 || p.y < H * .16 || p.y > H * .84); }
 
   /* ---- geometria ---- */
-  objectOf(el) { if (!el) return null; if (this.board?.contains(el)) return this.boardObj; const { wm, dock, keyboard } = this.sys; for (const p of [dock.panel, keyboard.panel, ...wm.list.map(w => w.panel)]) if (p.el.contains(el)) return p.object; return null; }
+  objectOf(el) { if (!el) return null; if (this.board?.contains(el)) return this.boardObj; const { wm, dock, keyboard, cards } = this.sys; for (const p of [...cards.list.map(c => c.panel), dock.panel, keyboard.panel, ...wm.list.map(w => w.panel)]) if (p.el.contains(el)) return p.object; return null; }
   /** Ponto do painel sob (x, y) da vista: { P no espaço da cabeça, u, v em pixels do painel }. */
   #plane(o, x, y) {
     const { sys } = this, r = sys.rayFrom(x, y), M = o.matrixWorld; _n.set(0, 0, 1).transformDirection(M); _v.setFromMatrixPosition(M); const k = r.direction.dot(_n); if (Math.abs(k) < 1e-4) return null;
@@ -231,7 +231,7 @@ export class VrBox {
     for (const E of this.eyes) { E.mat.makeTranslation(E.side * IPD_M / 2, 0, 0).premultiply(camera.matrixWorld); E.inv.copy(E.mat).invert(); }
     this.boardEyes.forEach((B, n) => { const E = this.eyes[n]; B.cx = E.cx; B.f = E.f; B.curve = E.curve; });
     // O quadro espera parado, para dar tempo de olhar até os botões dele. Só vem para a frente depois de um tempo longe do olhar, ou se ele sair da vista.
-    const open = !!document.querySelector('#sheets > *'), zy = open ? .62 : .76, zp = open ? .44 : .5, dy = wrapPi(gyro.yaw - this.bYaw), dp = clamp(gyro.pitch, -1.2, 1.2) - this.bPitch, k = 1 - Math.exp(-dt * 7), used = this.gaze.visible && this.board.contains(sys.interaction.ptr.gaze.hover);
+    const open = false, zy = open ? .62 : .76, zp = open ? .44 : .5, dy = wrapPi(gyro.yaw - this.bYaw), dp = clamp(gyro.pitch, -1.2, 1.2) - this.bPitch, k = 1 - Math.exp(-dt * 7), used = this.gaze.visible && this.board.contains(sys.interaction.ptr.gaze.hover);
     if (open && !this.sheetOpen) { this.bYaw = gyro.yaw; this.bPitch = clamp(gyro.pitch, -1, 1); } this.sheetOpen = open;
     if (Math.abs(dy) > zy) this.bYaw += (dy - Math.sign(dy) * zy) * k; if (Math.abs(dp) > zp) this.bPitch += (dp - Math.sign(dp) * zp) * k;
     this.away = !open && !used && (Math.abs(dy) > .3 || Math.abs(dp) > .24) ? (this.away || 0) + dt : 0; if (this.away > (sys.hands.enabled || !sys.settings.hands ? 2.2 : .45)) this.pull = true;      // escaneando, as instruções vão com o olhar
@@ -259,7 +259,7 @@ export class VrBox {
   draw() {
     const { sys } = this, { renderer: R, camera, cinema } = sys, room = cinema.scene, scene = room || sys.scene, { W, H } = this._full, half = W / 2, cam = this.cam, u = this.warp.uniforms;
     this.boardStage.render(this.boardScene, camera, this.f, this.boardEyes);
-    const hide = sys.stage.root.style.visibility; if (hide !== this._hide) { this._hide = hide; this.panes.right.style.visibility = hide; }
+    this.panes.right.classList.toggle('only-cards', !!sys.cards.alone);
     const shadows = R.shadowMap.autoUpdate; R.setScissorTest(true);
     this.eyes.forEach((E, n) => {
       const [l, r, b, t] = E.b; cam.projectionMatrix.makePerspective(l * NEAR, r * NEAR, t * NEAR, b * NEAR, NEAR, FAR); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); cam.near = NEAR; cam.far = FAR;

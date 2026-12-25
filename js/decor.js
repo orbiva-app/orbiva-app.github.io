@@ -123,12 +123,14 @@ export class Gallery extends DecorApp {
   constructor(sys) { super(sys, 'gallery', 'Galeria'); this.empty = 'Pince um quadro para mover. Perto da parede ele se prende sozinho.'; }
   body() { return h('div', { class: 'tool-row' }, h('button', { class: 'btn primary', html: icon('photo'), on: { click: () => this.choose() } }, 'Adicionar fotos')); }
   extra(i) { return Object.entries(FRAMES).map(([k, c]) => h('button', { class: 'pet-dot' + (i.data.frame === k ? ' on' : ''), 'aria-label': 'Moldura ' + k, style: { background: '#' + c.toString(16).padStart(6, '0') }, on: { click: e => { this.wall.frame(i, k); for (const x of e.currentTarget.parentNode.querySelectorAll('.pet-dot')) x.classList.toggle('on', x === e.currentTarget); } } })); }
-  /** O iPhone só abre as fotos com um toque de verdade na tela. */
+  /** Fotografar funciona só com a mão. Já o álbum do celular, por regra dele, só abre com um toque de verdade na tela. */
   choose() {
     if (this.sys.box.on) return this.#snap();
     this.sheet?.close(); const input = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'file-in', on: { change: () => { const f = [...input.files].slice(0, 12); this.sheet?.close(); this.sheet = null; this.#add(f); } } });
     this.sheet = openSheet(h('div', { class: 'sheet-card', role: 'dialog', 'aria-label': 'Adicionar fotos' }, h('header', {}, h('span', { class: 'app-ic g-violet', html: art('gallery') }), h('h2', { text: 'Adicionar fotos' }), iconButton('close', 'Fechar', () => { this.sheet?.close(); this.sheet = null; })),
-      h('p', { text: 'Toque com o dedo no botão para escolher. As fotos ficam só neste aparelho.' }), h('label', { class: 'btn primary big file-btn' }, 'Escolher fotos', input)));
+      h('p', { text: 'Tire uma foto do que está na sua frente ou use as que já estão no celular. Elas ficam só neste aparelho.' }),
+      h('button', { class: 'btn primary big', html: icon('camera'), on: { click: () => { this.sheet?.close(); this.sheet = null; this.#snap(); } } }, 'Fotografar agora'),
+      h('label', { class: 'btn big file-btn', data: { touchOnly: 'O celular só abre o seu álbum com um toque de verdade na tela.' } }, 'Escolher do álbum', input)));
   }
   /** No VR Box ninguém alcança as fotos do iPhone. Em vez delas, a câmera fotografa o que a pessoa está vendo. */
   async #snap() {

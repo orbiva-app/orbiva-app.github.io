@@ -23,7 +23,7 @@ export class Blocks extends Play {
   extras() {
     this.t1 = this.bar([['put', 'plus', 'Pôr'], ['break', 'minus', 'Quebrar'], ['undo', 'undo', 'Voltar'], ['house', 'home', 'Casa'], ['tree', 'tree', 'Árvore'], ['here', 'move', 'Trazer'], ['wipe', 'trash', 'Limpar']], this.mode, id => {
       if (this.state !== 'playing') return false; if (id === 'put' || id === 'break') { this.mode = id; return; } if (id === 'undo') this.#undo(); if (id === 'house' || id === 'tree') { this.stamp = id; this.mode = 'put'; this.t1.set('put'); this.sys.hint(id === 'house' ? 'Pince onde a casa vai ficar.' : 'Pince onde a árvore vai nascer.', 2200); }
-      if (id === 'here') this.#place(this.sys.gyro.yaw, true); if (id === 'wipe') { if (this.wiping && performance.now() - this.wiping < 3000) { this.#mark(); for (let i = 0; i < this.G.length; i++) if (this.G[i]) this.#set(i, AIR); this.wiping = 0; this.sys.sound.play('pop'); } else { this.wiping = performance.now(); this.sys.hint('Toque de novo para tirar todos os blocos. Voltar desfaz.', 3000); } } return false;
+      if (id === 'here') this.#place(this.sys.gyro.yaw, true); if (id === 'wipe') { if (this.wiping && performance.now() - this.wiping < 3000) { this.#mark(); for (let i = 0; i < this.G.length; i++) if (this.G[i]) this.#set(i, AIR); this.wiping = 0; this.sys.sound.play('pop'); } else { this.wiping = performance.now(); this.sys.hint('Escolha de novo para tirar todos os blocos. Voltar desfaz.', 3000); } } return false;
     });
     this.t2 = this.bar(B.slice(1).map((b, i) => [i + 1, b.c, b.name]), this.kind, id => { this.kind = +id; this.mode = 'put'; this.stamp = null; this.t1.set('put'); this.sys.hint(B[this.kind].name, 900); }); this.t1.classList.add('top'); return [this.t1, this.t2];
   }

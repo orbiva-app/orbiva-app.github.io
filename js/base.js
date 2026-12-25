@@ -1,7 +1,6 @@
 /**
- * base.js: o que os aplicativos usam em comum: guardar dados, escrever tempos e números, e abrir folhas na tela.
+ * base.js: o que os aplicativos usam em comum: guardar dados, escrever tempos e números, e abrir folhas.
  */
-import { h } from './window-manager.js';
 
 export const store = {
   get(k, fallback, area = localStorage) { try { const v = area.getItem(k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -22,9 +21,4 @@ export function ago(iso) {
 }
 export const decode = html => new DOMParser().parseFromString(html || '', 'text/html').documentElement.textContent;
 
-/** Folha 2D presa à tela (fora do 3D), usada quando o iPhone precisa de um toque real. */
-export function openSheet(card) {
-  const el = h('div', { class: 'sheet' }, card);
-  document.getElementById('sheets').append(el);
-  return { el, close: () => el.remove() };
-}
+export { openSheet } from './cards.js';

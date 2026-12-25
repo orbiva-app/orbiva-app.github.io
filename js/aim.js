@@ -8,11 +8,11 @@
 import * as THREE from 'three';
 
 export const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
-const PLATE = '.panel, .dock-seg, .vk-seg, .win-bar, .theater .qt-bar, .theater .qt-pop, .theater .qt-end, .theater .qt-resume';          // partes de um painel que têm inclinação ou escala própria
-const COVER = '.qt-pop, .qt-err, [data-cover]';                // cobrem o que está embaixo
-const SOLID = '.panel, .dock-seg, .vk-seg';
+const PLATE = '.panel, .dock-seg, .vk-seg, .win-bar, .qt-bar, .theater .qt-pop, .theater .qt-end, .theater .qt-resume';          // partes de um painel que têm inclinação ou escala própria
+const COVER = '.qt-pop, .qt-err, [data-cover], .corner .qt-player';                // cobrem o que está embaixo
+const SOLID = '.panel, .qt-bar, .dock-seg, .vk-seg, .card-body';
 const ALL = [TAPPABLE, PLATE, COVER, 'iframe', '.scroll', '.scroll-x'].join(', ');
-const FLAT = '#sheets, #toasts, #native-sheet, #tour, #home-btn, #cine-tip, #arena-hud button, #scan-hud button';
+const FLAT = '#toasts, #native-sheet, #home-btn, #arena-hud button, #scan-hud button';
 const FRESH_MS = 140;
 
 const clipping = new WeakMap(), maps = new WeakMap();
@@ -107,7 +107,7 @@ function anchorOf(sys, r) {
   const s = sys.project(_p); return s.front ? { x: s.x, y: s.y } : null;
 }
 
-/** Botão 2D mais próximo, para folhas e avisos presos à tela. */
+/** Botão 2D mais próximo, para avisos e placares presos à tela. */
 function nearFlat(box, x, y, reach) {
   let best = null, bg = reach;
   for (const b of box.querySelectorAll(TAPPABLE)) { const r = b.getBoundingClientRect(); if (!r.width || b.disabled) continue; const g = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (g < bg) { bg = g; best = { b, r }; } }
@@ -126,6 +126,11 @@ export function pickAt(sys, x, y, { reach = 0, stick = 0, keep = null, touch = f
     const tap = top.closest(TAPPABLE); if (tap) return { el: top, tap, snap: null };
     const n = nearFlat(flat, q.x, q.y, reach); if (n) return { el: n.tap, tap: n.tap, snap: box ? null : n.snap };
     if (flat.id !== 'toasts') return { el: top, tap: null, snap: null };       // um aviso não impede de mirar na janela atrás dele
+  }
+  // Folha aberta: só ela responde (e o teclado, se ela pediu um texto). O resto espera.
+  const card = sys.cards.top; if (card) {
+    const kb = sys.keyboard.panel, r = [kb.shown && probe(sys, kb, x, y, reach, stick, keep), probe(sys, card.panel, x, y, reach, stick, keep)].find(q => q && (q.best || q.solid));
+    return r?.best ? { el: r.best.item.el, tap: r.best.item.el, snap: anchorOf(sys, r) } : { el: r?.area || card.el, tap: null, snap: null };
   }
   if (sys.state.game) return { el: null, tap: null, snap: null };
   if (sys.worldApp) reach = Math.min(reach, 12);                 // com objetos 3D em volta, só o alvo direto

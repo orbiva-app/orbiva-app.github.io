@@ -550,7 +550,7 @@ class Arena {
     sys.arena = this; sys.state.game = true;
     sys.setTheater(null); sys.keyboard.close(); sys.apps.questub.yt?.pauseVideo?.();
     this.prevWorld = sys.worldApp; sys.worldApp = this;
-    document.getElementById('spatial').style.visibility = 'hidden'; document.getElementById('hud').classList.add('gaming');
+    sys.cards.only(true); document.getElementById('hud').classList.add('gaming');
     this.#build(); sys.space.acquire('arena'); sys.space.castShadows(true);
     this.tick = (dt, now) => this.#update(dt, now); sys.updaters.add(this.tick);
     this.state = 'menu'; this.#menu();
@@ -575,7 +575,7 @@ class Arena {
     for (const g of Object.values(this.guns)) { g.ammo = MAG; g.reload = 0; }
     this.sys.state.gameCapture = true; this.hud.hidden = false;
     this.sys.recenter(true); this.front = this.sys.front || 0; this.sys.sound.startMusic(); this.sys.sound.setMusicLevel(1);
-    this.#paint();
+    this.#paint(); if (this.sys.handy) setTimeout(() => this.state === 'playing' && this.sys.hint('Palma aberta por um segundo: pausa', 3600), 3200);
   }
   pause() {
     if (this.state !== 'playing') { if (this.state === 'paused') this.resume(); return; }
@@ -605,7 +605,7 @@ class Arena {
     this.#clearWorld(); for (const g of Object.values(this.guns)) g.dispose();
     sys.scene.remove(this.root); this.root.traverse(o => { if (!o.isSprite) o.geometry?.dispose(); o.material?.dispose?.(); });
     this.hud.hidden = true; this.hud.replaceChildren();
-    document.getElementById('spatial').style.visibility = ''; document.getElementById('hud').classList.remove('gaming');
+    sys.cards.only(false); document.getElementById('hud').classList.remove('gaming');
     sys.dock.summon(); sys.sound.play('close');
   }
 

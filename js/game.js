@@ -17,7 +17,7 @@ export class Game {
     sys.arena = this; sys.state.game = true;
     sys.setTheater(null); sys.keyboard.close(); sys.apps.questub.yt?.pauseVideo?.();
     this.prevWorld = sys.worldApp; sys.worldApp = this;
-    document.getElementById('spatial').style.visibility = 'hidden'; document.getElementById('hud').classList.add('gaming');
+    sys.cards.only(true); document.getElementById('hud').classList.add('gaming');
     this.root = new THREE.Group(); sys.scene.add(this.root); this.fx = new Particles(this.root, 420);
     this.shake = 0; this.#hud(); this.build(); sys.renderer.compile(sys.scene, sys.camera);
     if (this.room) { sys.space.acquire(this.id); sys.space.castShadows(true); } else sys.space.ghost = true;           // sem sala: as paredes não escondem o jogo
@@ -41,7 +41,7 @@ export class Game {
     if (this.room && space.on && space.state !== 'ok') { this.hud.hidden = false; this.state = 'wait'; if (space.recall) this.banner('Olhe em volta', 'Reconhecendo a sua sala'); await space.settled(); if (this.state !== 'wait') return; }
     sys.recenter(true); this.front = sys.front || 0; this.home = sys.camera.position.clone();
     this.score = 0; this.combo = 0; this.state = 'playing'; sys.state.gameCapture = true; this.hud.hidden = false;
-    this.play();
+    this.play(); if (sys.handy && (Game.told = (Game.told || 0) + 1) < 3) setTimeout(() => this.state === 'playing' && sys.hint('Palma aberta por um segundo: pausa', 3600), 3200);
   }
   pause() {
     if (this.state === 'paused') return this.resume(); if (this.state !== 'playing') return;
@@ -69,7 +69,7 @@ export class Game {
     if (this.room) { sys.space.castShadows(false); sys.space.release(this.id); } sys.space.ghost = false;
     sys.scene.remove(this.root); this.root.traverse(o => { if (!o.isSprite) o.geometry?.dispose(); for (const m of [o.material].flat()) { m?.map?.userData?.own && m.map.dispose(); m?.dispose?.(); } });
     this.hud.hidden = true; this.hud.replaceChildren();
-    document.getElementById('spatial').style.visibility = ''; document.getElementById('hud').classList.remove('gaming');
+    sys.cards.only(false); document.getElementById('hud').classList.remove('gaming');
     sys.dock.summon(); sys.sound.play('close');
   }
 

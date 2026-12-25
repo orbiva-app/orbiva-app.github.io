@@ -43,6 +43,8 @@ export class Hoops extends Game {
       for (const x of [0, .5, 1]) { c.beginPath(); c.ellipse(x * s, .5 * s, .135 * s, .30 * s, 0, 0, 7); c.stroke(); }
     }, 512)); this.balls = [];
   }
+  /** Com a bola na mão, a palma aberta é parte do arremesso, não um pedido de pausa. */
+  holding(hand) { return this.held?.hand === hand || (this.touchT || 0) > 0; }
   onExit() { this.sys.hands.engine.setHands(2); }
   clear() { for (const b of this.balls || []) { this.root.remove(b.m); b.m.material.dispose(); } this.balls = []; this.held = null; }
   onRoom() { if (this.state === 'playing') this.#place(false); }
