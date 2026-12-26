@@ -84,9 +84,9 @@ export class Jarvis {
   #lesson() {
     const { ear } = this; if (this.teaching || APP || !ear.untaught || this.prefs.ear === 'off') return; this.teaching = true;
     ear.spot.learn((n, bad) => {
-      if (!this.#free) return; if (!this.meeting) { if (bad || n < 1 || (this.asks = (this.asks || 0) + 1) > 3) return; this.meeting = true; }
-      if (n === 3) return void (clearTimeout(this.meetT), this.#chip('Aprendi a sua voz', '3 de 3', 'ok'), this.#fx('jvReady')); this.#fx(bad || n < 0 ? 'error' : 'jvHear');
-      this.#prompt(bad ? 'Diga só o nome: “Jarvis”' : n < 0 ? 'Essa saiu diferente. De novo: “Jarvis”' : n === 1 ? 'Ouvi você! Diga “Jarvis” de novo' : 'Só mais uma: “Jarvis”', Math.abs(n));
+      if (!this.#free) return; if (!this.meeting) { if (bad === 'curta' || n < 1 || (this.asks = (this.asks || 0) + 1) > 3) return; this.meeting = true; }
+      if (n === 3) return void (clearTimeout(this.meetT), this.#chip('Aprendi a sua voz', '3 de 3', 'ok'), this.#fx('jvReady')); this.#fx(bad === 'curta' ? 'error' : 'jvHear');
+      this.#prompt(bad === 'curta' ? 'Diga só o nome: “Jarvis”' : bad ? 'Quase lá. Mais uma vez: “Jarvis”' : n === 1 ? 'Ouvi você! Diga “Jarvis” de novo' : 'Só mais uma: “Jarvis”', n);
     }).then(async ok => { this.teaching = this.meeting = false; clearTimeout(this.meetT); if (!ok) return; await wait(900); if (this.#free) this.call(); });
   }
   #prompt(text, n) { this.#chip(text, n ? `${n} de 3` : 'Três vezes, com uma pausa entre elas', 'live'); clearTimeout(this.chipT); clearTimeout(this.meetT); this.meetT = setTimeout(() => { this.meeting = false; this.#chipOff(); this.sys.hint('Quando quiser, é só dizer “Jarvis”.', 5000); }, 16000); }
@@ -232,7 +232,7 @@ export class Jarvis {
     const box = this.teachBox, dots = h('span', { class: 'jv-dots' }, h('i'), h('i'), h('i')), text = h('b', { text: 'Ensinar o meu nome' }), sub = h('small', { text: 'Você diz “Jarvis” três vezes. Fica só neste aparelho.' }); box.hidden = false;
     const go = async () => {
       b.hidden = true; await this.say('Diga “Jarvis” três vezes, com uma pausa entre elas.'); text.textContent = 'Ligando o microfone…'; const mark = n => [...dots.children].forEach((d, i) => d.classList.toggle('on', i < n));
-      const heard = this.ear.spot.learn((n, bad) => { if (n < 0) { mark(-n); sub.textContent = 'Essa saiu diferente. De novo, no seu tom normal.'; this.#fx('error'); return; } if (bad) { sub.textContent = 'Essa não valeu. Só o nome, por favor.'; return; } mark(n); sub.textContent = ['', 'Mais duas vezes', 'Só mais uma', 'Aprendi!'][n] || ''; this.#fx('snap'); });
+      const heard = this.ear.spot.learn((n, bad) => { if (bad === 'outra') { mark(2); sub.textContent = 'Quase lá. Mais uma, no seu tom normal.'; this.#fx('snap'); return; } if (bad) { sub.textContent = 'Essa não valeu. Só o nome, por favor.'; return; } mark(n); sub.textContent = ['', 'Mais duas vezes', 'Só mais uma', 'Aprendi!'][n] || ''; this.#fx('snap'); });
       for (let i = 0; i < 80 && this.panel && !this.ear.spot.live; i++) await wait(100); text.textContent = this.ear.spot.live ? 'Pode falar: “Jarvis”' : 'O microfone não ligou'; if (this.ear.spot.live) this.#fx('jvHear');
       const ok = await heard;
       if (!ok || !this.panel) return; box.hidden = true; this.#paintEar(); await this.say('Pronto, agora eu conheço a sua voz. Diga só o nome, bem separado, e eu apareço.');
