@@ -11,9 +11,9 @@ const { clamp } = THREE.MathUtils, NEAR = .8, BAR = 58;      // NEAR: parte da d
 const _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
 
 class Card {
-  constructor(all, node, { cls = '', size = null, onclose = null } = {}) {
+  constructor(all, node, { cls = '', size = null, spread = 1, onclose = null } = {}) {
     const { sys } = this.all = all; let from = null;
-    this.sys = sys; this.size = size; this.onclose = onclose; this.wide = node.matches?.('.arena-card, .scan-card, .box-card');
+    this.sys = sys; this.size = size; this.spread = spread; this.onclose = onclose; this.wide = node.matches?.('.arena-card, .scan-card, .box-card');
     const grab = makeDrag(h('div', { class: 'win-grab', 'aria-label': 'Mover' }, h('i')), {
       start: p => { from = { d: sys.rayFrom(p.x, p.y).direction.clone(), q: this.rot.clone() }; this.held = true; this.el.classList.add('dragging'); sys.sound.play('grab'); },
       move: p => { _w.copy(sys.rayFrom(p.x, p.y).direction); this.goal.setFromUnitVectors(from.d, _w).multiply(from.q); this.#level(); },
@@ -38,7 +38,7 @@ class Card {
   fit() {
     const { sys, el } = this, { W, H, f, portrait } = sys.view, box = sys.box?.on, w = this.size?.(portrait) || { w: portrait ? 430 : this.wide ? 700 : 580 };
     if (this.w !== w.w || this.hh !== w.h) { this.w = w.w; this.hh = w.h; el.style.width = w.w + 'px'; this.body.style.height = w.h ? w.h + 'px' : ''; }
-    const hh = el.offsetHeight + BAR; if (hh < 90) return; const k = box ? Math.min(f * .74 / w.w, f * .62 / hh) : Math.min(W * .95 / w.w, H * .93 / hh, H > 560 ? 1.5 : 1.25), dist = sys.wm.R * NEAR;
+    const hh = el.offsetHeight + BAR; if (hh < 90) return; const k = box ? Math.min(f * .74 * this.spread / w.w, f * .62 * this.spread / hh) : Math.min(W * .95 / w.w, H * .93 / hh, H > 560 ? 1.5 : 1.25), dist = sys.wm.R * NEAR;
     this.panel.size = k * dist / (f * PX); this.panel.goal.dist = dist;
     // Com o teclado aberto, a folha sobe para ele não a cobrir. Sem ele, a barra de baixo também conta no meio da vista.
     const up = sys.keyboard?.isOpen ? (box ? .16 : Math.atan(H * .27 / f)) : Math.atan(BAR * k * .45 / f); this.lift = up;

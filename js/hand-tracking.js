@@ -41,7 +41,7 @@ const HOLD_MENU_S = 1.2;
 const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
 /** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s), velocidade de mão parada, e quanto e quão rápido seguir a curva do movimento. */
-export const FLOW = { vel: 24, far: .16, gain: .75, spring: .038, still: .13, acc: .85, turn: 16 };
+export const FLOW = { vel: 24, far: .16, gain: .75, spring: .038, still: .13, acc: .85, turn: 16, hush: 3.2, doubt: .42 };      // hush: até quantas vezes o tremor da câmera a velocidade conta como tremor. doubt: salto de um dedo que pede confirmação
 const JUMP = 5;                    // mais rápido que isso (telas por segundo) não é a mesma mão andando: é uma mão nova
 const REAL_PALM_M = .095;          // punho até a base do dedo médio
 
@@ -324,6 +324,7 @@ class Glide {
     this.C = new Float64Array(3); this.vC = new Float64Array(3); this.rC = new Float64Array(3); this.sC = new Float64Array(3); this.wC = new Float64Array(3);
     this.Q = new Float64Array(63); this.vQ = new Float64Array(63); this.rQ = new Float64Array(63); this.sQ = new Float64Array(63); this.wQ = new Float64Array(63);
     this.aC = new Float64Array(3); this.speed = 0; this.team = TEAMS.map(() => 0); this.late = 0; this.lateT = TEAMS.map(() => 0);
+    this.nC = .0004; this.nT = TEAMS.map(() => .0008); this.oC = new Float64Array(2); this.oQ = new Float64Array(63); this.gap = 0;      // tremor medido do centro e de cada dedo, e a penúltima leitura
   }
   /** Separa os 21 pontos em centro, tamanho (logaritmo) e forma. */
   #split(p, C, Q) {
@@ -334,25 +335,43 @@ class Glide {
   }
   /** A cabeça girou: tudo o que está guardado passa para a vista nova. O que sobra de movimento é só o da mão. */
   turn(m, V) {
-    for (const a of [this.C, this.rC, this.sC]) spin(m, V, a, 0);
-    const l = Math.hypot(m[0], m[3]) || 1, c = m[0] / l, s = m[3] / l; if (Math.abs(s) > .0015) for (const a of [this.Q, this.rQ, this.sQ]) for (let i = 0; i < 63; i += 3) { const x = a[i], y = a[i + 1]; a[i] = c * x + s * y; a[i + 1] = c * y - s * x; }
+    for (const a of [this.C, this.rC, this.sC, this.oC]) spin(m, V, a, 0);
+    const l = Math.hypot(m[0], m[3]) || 1, c = m[0] / l, s = m[3] / l; if (Math.abs(s) > .0015) for (const a of [this.Q, this.rQ, this.sQ, this.oQ]) for (let i = 0; i < 63; i += 3) { const x = a[i], y = a[i + 1]; a[i] = c * x + s * y; a[i + 1] = c * y - s * x; }
   }
   /** Onde a palma deve estar agora, para comparar com a próxima leitura. */
   guess(gap) { const k = Math.min(gap, .2); return [this.C[0] + this.vC[0] * k, this.C[1] + this.vC[1] * k]; }
   reset(p) {
     this.#split(p, this.rC, this.rQ); this.C.set(this.rC); this.sC.set(this.rC); this.Q.set(this.rQ); this.sQ.set(this.rQ);
-    for (const a of [this.vC, this.wC, this.vQ, this.wQ, this.aC]) a.fill(0); this.speed = this.late = 0; this.team.fill(0); this.lateT.fill(0);
+    for (const a of [this.vC, this.wC, this.vQ, this.wQ, this.aC]) a.fill(0); this.gap = 0; this.speed = this.late = 0; this.team.fill(0); this.lateT.fill(0);
+  }
+  /**
+   * Dedos que saltaram para longe numa única leitura, com a palma quieta: quase sempre é engano do detector, e um engano no polegar
+   * e no indicador vira clique. Eles esperam onde estavam (out recebe os pontos corrigidos) até a leitura seguinte confirmar.
+   */
+  doubt(p, step, held, out) {
+    const c = this._c ??= new Float64Array(3), q = this._q ??= new Float64Array(63); this.#split(p, c, q); const S = Math.exp(c[2]), lim = FLOW.doubt + 3 * step, list = [];
+    const off = T => { let s = 0; for (const j of T) for (let x = j * 3; x < j * 3 + 2; x++) s += (q[x] - this.rQ[x] - this.vQ[x] * step * .8) ** 2; return Math.sqrt(s / T.length); };
+    if (off(BASE) > .22) return list;
+    TEAMS.forEach((T, n) => {
+      if (T.includes(0) || off(T) < lim) return; const was = held?.[n]; if (was) { let s = 0; for (const j of T) for (let x = j * 3; x < j * 3 + 2; x++) s += (q[x] - was[x]) ** 2; if (Math.sqrt(s / T.length) < .3 + 3 * step) return; }
+      list[n] = q.slice(); for (const j of T) { const x = j * 3; out[x] = c[0] + this.rQ[x] * S; out[x + 1] = c[1] + this.rQ[x + 1] * S; out[x + 2] = this.rQ[x + 2] * S; }
+    });
+    return list;
   }
   feed(p, step) {
     const c = this._c ??= new Float64Array(3), q = this._q ??= new Float64Array(63), k = 1 - Math.exp(-step * FLOW.vel); this.#split(p, c, q); const S = Math.exp(c[2]);
     const pass = speed => { const r = TAU * (1.4 + 45 * speed) * step; return r / (r + 1); }, lag = speed => Math.min(.05, 1 / (TAU * (1.4 + 45 * speed)));
+    // O tremor é o que sobra de uma reta por três leituras seguidas. Pouca luz treme mais: aí a mão parada precisa de mais filtro, sem atrasar a que se move.
+    const r = this.gap ? step / this.gap : 0, m2 = 2 * (1 + (1 + r) ** 2 + r * r), quiet = (n, x) => n + (x - n) * (x < n ? .1 : .035), calm = (v, n) => { const x = v * step / (FLOW.hush * n); return x < 1 ? v * x * x : v; };
+    if (r) this.nC = quiet(this.nC, Math.sqrt(((c[0] - this.rC[0] - (this.rC[0] - this.oC[0]) * r) ** 2 + (c[1] - this.rC[1] - (this.rC[1] - this.oC[1]) * r) ** 2) / m2)); this.oC[0] = this.rC[0]; this.oC[1] = this.rC[1];
     const ka = 1 - Math.exp(-step * FLOW.turn); for (let i = 0; i < 3; i++) { const v = this.vC[i]; this.vC[i] += ((c[i] - this.rC[i]) / step - v) * k; this.rC[i] = c[i]; this.aC[i] += ((this.vC[i] - v) / step - this.aC[i]) * ka; }
-    this.speed = Math.hypot(this.vC[0], this.vC[1], this.vC[2] * S); const a = pass(this.speed); this.late = lag(this.speed);
+    this.speed = calm(Math.hypot(this.vC[0], this.vC[1], this.vC[2] * S), this.nC); const a = pass(this.speed); this.late = lag(this.speed);
     for (let i = 0; i < 3; i++) this.C[i] += (c[i] - this.C[i]) * a;
     TEAMS.forEach((T, n) => {
-      let sum = 0; for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) { this.vQ[x] += ((q[x] - this.rQ[x]) / step - this.vQ[x]) * k; this.rQ[x] = q[x]; if (x % 3 < 2) sum += this.vQ[x] ** 2; }
-      const v = this.team[n] = Math.sqrt(sum / T.length) * S, b = pass(v); this.lateT[n] = lag(v); for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) this.Q[x] += (q[x] - this.Q[x]) * b;
+      let sum = 0, odd = 0; for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) { if (x % 3 < 2) odd += (q[x] - this.rQ[x] - (this.rQ[x] - this.oQ[x]) * r) ** 2; this.oQ[x] = this.rQ[x]; this.vQ[x] += ((q[x] - this.rQ[x]) / step - this.vQ[x]) * k; this.rQ[x] = q[x]; if (x % 3 < 2) sum += this.vQ[x] ** 2; }
+      if (r) this.nT[n] = quiet(this.nT[n], Math.sqrt(odd / T.length / m2) * S); const v = this.team[n] = calm(Math.sqrt(sum / T.length) * S, this.nT[n]), b = pass(v); this.lateT[n] = lag(v); for (const j of T) for (let x = j * 3; x < j * 3 + 3; x++) this.Q[x] += (q[x] - this.Q[x]) * b;
     });
+    this.gap = step;
   }
   /** Um quadro da tela: segue o alvo previsto com uma mola sem oscilação e remonta os pontos em out. */
   step(dt, lead, out) {
@@ -427,8 +446,16 @@ export class HandState {
     const G = this.glide, gap = (t - this.lastSeen) / 1000; let fresh = appeared || this.fresh;
     if (!fresh) {                         // sumiu num canto e voltou em outro antes de dar por perdida: surge no lugar novo, sem atravessar a tela
       const [gx, gy] = G.guess(gap); let x = 0, y = 0; for (const i of BASE) { x += this.imageIn[i * 3] / 5; y += this.imageIn[i * 3 + 1] / 5; }
-      const far = Math.hypot(x - gx, y - gy); fresh = far > Math.max(this.palm * 1.4, JUMP * Math.min(gap, .16)); if (fresh) { this.fImage.reset(); this.fWorld.reset(); }
-    }
+      const far = Math.hypot(x - gx, y - gy), was = this.leap; fresh = far > Math.max(this.palm * 1.4, JUMP * Math.min(gap, .16)); this.leap = null; const odd = fresh || far > Math.max(this.palm * 1.4, this.palm * 1.1 + 2 * Math.min(gap, .16));
+      // Um salto desses só vale quando a leitura seguinte confirma: uma leitura errada não leva a mão embora.
+      if (odd && !(was && t - was.t < 420 && Math.hypot(x - was.x, y - was.y) < Math.max(this.palm * 1.2, JUMP * (t - was.t) / 1000))) { this.leap = { x, y, t }; return; }
+      if (fresh) { this.fImage.reset(); this.fWorld.reset(); this.held = null; }
+      else {
+        const G = this.glide, held = this.held = G.doubt(this.imageIn, clamp(gap, .008, .2), this.held, this.imageIn);
+        held.forEach((_, n) => { for (const j of TEAMS[n]) for (let k = j * 3; k < j * 3 + 3; k++) this.worldIn[k] = this.worldWas[k]; });
+      }
+    } else this.leap = this.held = null;
+    (this.worldWas ??= new Float32Array(63)).set(this.worldIn);
     this.fImage.filter(this.imageIn, t / 1000, this.pts);
     this.fWorld.filter(this.worldIn, t / 1000, this.world);
     if (fresh) { G.reset(this.imageIn); this.shown.set(this.imageIn); this.fresh = this.settle = true; if (appeared) this.offset.x = this.offset.y = 0; }
@@ -532,7 +559,9 @@ export class HandState {
       // Fechar os dedos puxa a mira: volta para onde ela estava quando eles começaram a fechar.
       let past = this.cursor;
       for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t > t - 240; i--) { past = this.hist[i]; if (past.s < .42) break; }
-      this.lock = { x: past.x, y: past.y, broken: false, fresh: true };
+      // Com a mão correndo, voltar esse tempo todo jogaria a mira longe: o recuo cobre só o que os dedos puxam.
+      const bx = past.x - this.cursor.x, by = past.y - this.cursor.y, k = Math.min(1, (this.reach || 1e9) / (Math.hypot(bx, by) || 1));
+      this.lock = { x: this.cursor.x + bx * k, y: this.cursor.y + by * k, broken: false, fresh: true };
     } else this.lock = null;
     this.events.push(on ? 'pinchstart' : 'pinchend');
   }
@@ -573,7 +602,7 @@ export class HandState {
     this.fCursor.filter([cx / U, cy / U], now / 1000, this._c ??= new Float32Array(2));
     cx = this._c[0] * U; cy = this._c[1] * U;
 
-    this.hist.push({ x: this.cursor.x, y: this.cursor.y, t: now, s: this.strength });
+    this.reach = U * .05; this.hist.push({ x: this.cursor.x, y: this.cursor.y, t: now, s: this.strength });
     while (this.hist.length > 40 || now - this.hist[0]?.t > 300) this.hist.shift();
 
     const L = this.lock, o = this.offset;
@@ -710,8 +739,9 @@ export class HandTracker {
       if (!plausible(P)) { this.odd = (this.odd || 0) + 1; if (this.odd > 24 && this.engine.mode === 'worker' && performance.now() - (this.engine.renewed || -1e9) > 20000) { this.odd = 0; this.engine.renew(); } continue; }
       this.odd = 0;
       if (!h.visible) {                   // na entrada, a primeira leitura costuma vir torta: só vale quando a segunda confirma
-        const was = h.first, palm = Math.max(dist2(P, 0, P, 9), dist2(P, 5, P, 17), .03), gap = was ? t - was.t : 1e9; h.first = { x: d.x, y: d.y, palm, t }; const slow = this.engine.stats.hz > .5 ? 2600 / this.engine.stats.hz : 260;
-        if (gap > Math.max(260, slow) || Math.hypot(d.x - was.x, d.y - was.y) > Math.max(was.palm * 1.3, JUMP * gap / 1000) || palm / was.palm > 1.7 || was.palm / palm > 1.7 || d.lm.filter(q => q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1).length > 9) continue;
+        const back = t - h.lastSeen < 1300 && h.rim === false && Math.hypot(h.pts[27] - d.x, h.pts[28] - d.y) < h.palm * 1.3 + .5 * (t - h.lastSeen) / 1000, was = h.first, palm = Math.max(dist2(P, 0, P, 9), dist2(P, 5, P, 17), .03), gap = was ? t - was.t : 1e9; h.first = { x: d.x, y: d.y, palm, t }; const slow = this.engine.stats.hz > .5 ? 2600 / this.engine.stats.hz : 260;
+        if (back && palm / h.palm < 1.5 && h.palm / palm < 1.5) { /* é a mesma mão que o detector perdeu por um instante: volta na hora */ }
+        else if (gap > Math.max(260, slow) || Math.hypot(d.x - was.x, d.y - was.y) > Math.max(was.palm * 1.3, JUMP * gap / 1000) || palm / was.palm > 1.7 || was.palm / palm > 1.7 || d.lm.filter(q => q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1).length > 9) continue;
       } else if (d.lm.filter(q => q.x < -.02 || q.x > 1.02 || q.y < -.02 || q.y > 1.02).length > 13) continue;      // só um pedaço à vista: melhor apagar do que inventar
       h.mismatch = d.label === h.side ? 0 : h.mismatch + 1;
       h.observe(d.lm, d.wl, map, t);

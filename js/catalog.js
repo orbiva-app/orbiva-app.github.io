@@ -36,7 +36,7 @@ export const CATALOG = [
   { id: 'vrbox', title: 'Modo VR Box', icon: 'vr', color: 'g-blue', group: G.sys, note: 'Duas imagens para usar no óculos' },
   { id: 'worlds', title: 'Mundos e mãos', icon: 'world', color: 'g-blue', group: G.sys, note: 'Troque o cenário e o estilo das mãos' },
   { id: 'themes', title: 'Temas', icon: 'palette', color: 'g-pink', group: G.sys, note: 'Sete visuais para o sistema todo' },
-  { id: 'voice', title: 'Comando de voz', icon: 'mic', color: 'g-red', group: G.sys, note: 'Peça falando' },
+  { id: 'jarvis', title: 'Jarvis', icon: 'mic', color: 'g-blue', group: G.sys, note: 'O assistente que atende pelo nome' },
   { id: 'widgets', title: 'Widgets', icon: 'widgets', color: 'g-teal', group: G.sys, note: 'Relógio, clima e calendário' },
   { id: 'settings', title: 'Configurações', icon: 'gear', color: 'g-slate', group: G.sys, note: 'Som, mãos, altura e qualidade' },
 ];

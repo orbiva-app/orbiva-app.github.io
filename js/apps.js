@@ -13,6 +13,7 @@ import { Questub } from './questub.js';
 import { CATALOG, GROUPS, STARTERS } from './catalog.js';
 import { RoomScan } from './scan.js';
 import { WorldsApp } from './worlds-app.js';
+import { Jarvis } from './jarvis.js';
 
 const { clamp } = THREE.MathUtils;
 export { store, openSheet };                                    // os outros módulos continuam pegando daqui
@@ -1066,7 +1067,7 @@ class Library {
   open() {
     const { sys } = this;
     if (sys.wm.get('library')) return sys.wm.open({ id: 'library' });
-    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: art(a) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice', 'store', 'themes'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
+    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: art(a) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'jarvis', 'store', 'themes'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
     sys.wm.open({
       id: 'library', title: 'Todos os apps', size: p => (p ? { w: 580, h: 820 } : { w: 900, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Todos os apps' }), h('button', { class: 'pill', html: icon('store'), on: { click: () => sys.launch('store') } }, 'Loja')),
@@ -1082,7 +1083,7 @@ class Library {
 }
 
 export function createApps(sys) {
-  const apps = { scan: new RoomScan(sys), questub: new Questub(sys), arena: new Arena(sys), browser: new Browser(sys), sandbox: new Sandbox(sys), draw: new AirDraw(sys), widgets: new Widgets(sys), settings: new Settings(sys), library: new Library(sys), worlds: new WorldsApp(sys) };
+  const apps = { scan: new RoomScan(sys), questub: new Questub(sys), arena: new Arena(sys), browser: new Browser(sys), jarvis: new Jarvis(sys), sandbox: new Sandbox(sys), draw: new AirDraw(sys), widgets: new Widgets(sys), settings: new Settings(sys), library: new Library(sys), worlds: new WorldsApp(sys) };
   const info = Object.fromEntries([...CATALOG, { id: 'library', title: 'Todos os apps', icon: 'apps', color: 'g-slate' }].map(a => [a.id, a])), waiting = new Set();
   const mine = new Set(store.get('apps.mine', STARTERS)), has = id => !info[id]?.store || mine.has(id); let recent = store.get('apps.recent', ['arena', 'saber', 'hoops', 'pet']);
   const on = ids => ids.map(id => info[id]);

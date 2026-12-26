@@ -20,6 +20,7 @@ import { art } from './app-icons.js';
 import { openSheet } from './apps.js';
 import { place } from './install.js';
 import { ANDROID, TIPS, landscape } from './device.js';
+import { mic } from './ear.js';
 import { wrapPi } from './gyroscope.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
@@ -103,7 +104,7 @@ export class VrBox {
     const step = (n, t, d) => h('li', {}, h('b', { text: n }), h('span', {}, t, h('small', { text: d })));
     const where = segmented([['vr', 'Mundo virtual'], ['mr', 'Minha sala']], S.boxPlace, v => { if (v === 'mr' && !sys.state.camera) { sys.toast('Sem câmera', 'A câmera não foi liberada. Use o mundo virtual.', 'camera'); where.setValue('vr'); return; } sys.set('boxPlace', v); });
     if (S.boxPlace === 'mr' && !sys.state.camera) where.setValue('vr');
-    const bars = ['safari', 'chrome'].includes(place()), qt = sys.apps.questub; qt.prepare(); import('./voice.js').then(m => { this.voice = m.Voice; }, () => {});
+    const bars = ['safari', 'chrome'].includes(place()), qt = sys.apps.questub; qt.prepare();
     const talk = !!(window.SpeechRecognition || window.webkitSpeechRecognition), shut = () => { close(); if (!this.on) qt.rest(); };
     this.sheet = openSheet(h('div', { class: 'sheet-card box-card', role: 'dialog', 'aria-label': 'Modo VR Box' },
       h('header', {}, h('span', { class: 'app-ic g-blue', html: art('vrbox') }), h('h2', { text: 'Modo VR Box' }), iconButton('close', 'Fechar', shut)),
@@ -111,10 +112,10 @@ export class VrBox {
       h('div', { class: 'box-rows' },
         h('div', { class: 'box-row' }, h('span', { text: 'Ver' }), where),
         h('div', { class: 'box-row' }, h('span', {}, 'Clicar com o olhar', h('small', { text: 'Quando não houver mãos à vista' })), toggle(S.boxGaze, 'Clicar com o olhar', v => sys.set('boxGaze', v))),
-        talk ? h('div', { class: 'box-row' }, h('span', {}, 'Usar comando de voz', h('small', { text: 'O celular pede a permissão agora: lá dentro não dá' })), toggle(S.boxVoice, 'Usar comando de voz', v => sys.set('boxVoice', v))) : null,
+        talk && !mic.granted ? h('div', { class: 'box-row' }, h('span', {}, 'Usar comando de voz', h('small', { text: 'O celular pede a permissão agora: lá dentro não dá' })), toggle(S.boxVoice, 'Usar comando de voz', v => sys.set('boxVoice', v))) : null,
         !qt.api.key ? h('div', { class: 'box-row' }, h('span', {}, 'YouTube sem chave', h('small', { text: 'Colar a chave aqui fora é bem mais rápido' })), h('button', { class: 'btn', text: 'Conectar', on: { click: () => { shut(); qt.setup(); } } })) : null),
       bars ? h('p', { class: 'box-note', text: 'Pelo ícone na Tela de Início a imagem ocupa a tela toda. Aqui no navegador, a barra corta um pedaço.' }) : null,
-      h('button', { class: 'btn primary big', text: 'Começar', on: { click: () => { qt.unlock(); if (S.boxVoice && talk) this.voice?.allow(); close(); this.start(); } } })));         // último toque: libera o som e a voz para o resto da sessão
+      h('button', { class: 'btn primary big', text: 'Começar', on: { click: () => { qt.unlock(); if (S.boxVoice && talk && !mic.granted) sys.jarvis.allow(); sys.jarvis.mouth.unlock(); close(); this.start(); } } })));         // último toque: libera o som e a voz para o resto da sessão
   }
 
   start() {

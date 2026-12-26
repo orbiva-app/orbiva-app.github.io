@@ -30,7 +30,7 @@ import { VrBox, BOX_DEFAULTS } from './vrbox.js';
 const FIT_MS = [500, 800, 1300, 2000];               // intervalos entre os ajustes da imagem da câmera
 /** Um pedido à câmera pode nunca responder se o app sai da tela no meio dele. */
 const soon = (p, ms = 2500) => Promise.race([p, new Promise((_, no) => setTimeout(no, ms, new Error('a câmera não respondeu')))]);
-const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'vrbox', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
+const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'vrbox', 'voice', 'jarvis', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
 
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -290,7 +290,7 @@ class Dock {
     this.el = h('nav', { class: 'dock', 'aria-label': 'Menu universal' },
       h('div', { class: 'dock-seg l' }, status),
       center,
-      h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: art('voice') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: art('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
+      h('div', { class: 'dock-seg r' }, this.icons.jarvis = h('button', { class: 'app-ic g-blue', html: art('jarvis') + '<span class="tip">Jarvis</span>', 'aria-label': 'Jarvis', on: { click: () => sys.launch('jarvis') } }), h('button', { class: 'app-ic g-slate', html: art('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
     this.el.lastChild.append(h('button', { class: 'app-ic g-blue box-only', html: art('vrbox') + '<span class="tip">Ajustar ou sair do VR Box</span>', 'aria-label': 'Ajustar ou sair do VR Box', on: { click: () => sys.box.tune() } }));
     this.panel = new SpatialPanel(sys, this.el, { tilt: .16, lambda: 13 });
     this.#battery(); this.tick();
@@ -300,7 +300,7 @@ class Dock {
   get isOpen() { return this.panel.shown; }
   /** Monta os ícones do meio: os fixos e os apps usados por último. */
   fill() {
-    const { sys } = this, extra = ['voice'].reduce((o, k) => (this.icons[k] ? { ...o, [k]: this.icons[k] } : o), {}); this.icons = extra;
+    const { sys } = this, extra = ['jarvis'].reduce((o, k) => (this.icons[k] ? { ...o, [k]: this.icons[k] } : o), {}); this.icons = extra;
     this.center.replaceChildren(...sys.apps.dock().map((a, i) => {
       const b = h('button', { class: `app-ic ${a.color}`, style: { '--i': i }, html: art(a), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
       b.append(h('span', { class: 'tip', text: a.title })); return this.icons[a.id] = b;
@@ -397,7 +397,7 @@ class HorizonSystem {
     this.space = new RoomSpace(this);
     this.nativeInput = new NativeInput(this);
     this.keyboard = new VirtualKeyboard(this);
-    this.apps = createApps(this); this.apps.vrbox = this.box;
+    this.apps = createApps(this); this.apps.vrbox = this.box; this.jarvis = this.apps.jarvis;
     this.dock = new Dock(this);
     this.cinema = new Cinema(this);                                  // antes da interação: no cinema, é quem recebe os toques
     this.interaction = new InteractionManager(this);
@@ -452,22 +452,23 @@ class HorizonSystem {
     const btn = $('enter-btn'), vb = h('button', { class: 'bt-install bt-box', html: icon('vr'), on: { click: () => { this.wantBox = true; btn.click(); } } }, 'Usar no VR Box'); $('boot-install').append(vb);
     btn.addEventListener('click', () => {
       btn.disabled = true; btn.firstElementChild.textContent = 'Preparando…'; this.install.entering = true; this.install.close();
-      // As três permissões partem do mesmo toque, sem await no meio: o iOS exige.
+      // As quatro permissões partem do mesmo toque, sem await no meio: o iOS exige.
       const gyro = GyroscopeController.requestPermission();
       const camera = this.openCamera();
-      const audio = this.sound.unlock(); this.apps.questub.unlock();
-      goFull(); this.#enter(gyro, camera, audio);
+      const audio = this.sound.unlock(); this.apps.questub.unlock(); const voice = this.jarvis.allow();
+      goFull(); this.#enter(gyro, camera, audio, voice);
     });
     heard('back', () => this.back());
     window.__horizonReady = true;
   }
 
-  async #enter(gyroP, cameraP, audioP) {
+  async #enter(gyroP, cameraP, audioP, voiceP) {
     const mark = (id, ok, text) => { const li = $(id); li.className = ok ? 'ok' : 'fail'; li.querySelector('em').textContent = text; };
     const [gyro, camera, audio] = await Promise.all([
       gyroP.then(r => { mark('step-gyro', r === 'granted', { granted: 'Ativo', denied: 'Negado', unsupported: 'Sem sensor' }[r] || 'Negado'); if (r === 'granted') this.gyro.start(); return r; }),
       cameraP.then(() => { mark('step-camera', true, 'Ativa'); return true; }, err => { mark('step-camera', false, 'Indisponível'); return err; }),
       audioP.then(ok => { mark('step-audio', ok, ok ? 'Ativo' : 'Bloqueado'); return ok; }, () => { mark('step-audio', false, 'Bloqueado'); return false; }),
+      Promise.race([voiceP, new Promise(r => setTimeout(r, 25000))]).then(ok => mark('step-voice', !!ok, ok ? 'Ativa' : 'Negada'), () => mark('step-voice', false, 'Sem voz')),
     ]);
     this.state.camera = camera === true;
     await Promise.all([new Promise(r => setTimeout(r, 480)), Promise.race([this.worldReady, new Promise(r => setTimeout(r, 4000))])]);
@@ -476,7 +477,7 @@ class HorizonSystem {
     await dive;
     if (this.settings.tour < TOUR_VERSION && !this.wantBox) await this.tour.run();
     this.recenter(true); this.dock.summon(); this.sound.play('menuOpen'); if (this.wantBox) this.box.setup();
-    setTimeout(() => this.apps.questub.warm(), 900);
+    setTimeout(() => this.apps.questub.warm(), 900); this.jarvis.arm(); setInterval(() => this.#gloom(), 4000);
     if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
     if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
   }
@@ -531,7 +532,7 @@ class HorizonSystem {
     this.wide = ''; await this.#attach(stream); await this.#trueZoom();
   }
   async #attach(stream) {
-    const old = this.video.srcObject, track = this.track = stream.getVideoTracks()[0];
+    const old = this.video.srcObject, track = this.track = stream.getVideoTracks()[0]; this.lit = false;
     track.addEventListener('ended', () => { if (!document.hidden && this.track === track) this.#reopenCamera(); });
     this.video.srcObject = stream; if (old && old !== stream) old.getTracks().forEach(t => t.stop());
     await this.video.play();
@@ -596,6 +597,17 @@ class HorizonSystem {
     try { await this.openCamera(); this.state.camera = true; if (this.box.on && this.settings.boxWide) this.lens(true); } catch { this.toast('A câmera parou', 'Recarregue a página para reativar.', 'warn'); }
   }
 
+  /** Lanterna do celular: ajuda a câmera a enxergar as mãos no escuro. Responde se conseguiu. */
+  async torch(on) {
+    const { track } = this; if (!track?.applyConstraints || track.getCapabilities?.().torch === false) return false;
+    try { await soon(track.applyConstraints({ ...(ANDROID ? {} : VIDEO), advanced: [{ torch: on }] })); const s = track.getSettings?.().torch; this.lit = on && s !== false; return on ? s === true || (s == null && !!track.getCapabilities?.().torch) : true; } catch (e) { console.info('[lanterna]', e.message); return false; }
+  }
+  /** No escuro a câmera treme e perde as mãos. Avisa uma vez, com a saída que este aparelho tiver. */
+  #gloom() {
+    const v = this.video; if (this.gloomy > 1 || this.lit || document.hidden || !this.handy || this.state.game || this.state.theater || this.jarvis.busy || this.cards.top || v.readyState < 2) return;
+    const g = this.peep ??= Object.assign(document.createElement('canvas'), { width: 24, height: 14 }).getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, 24, 14); const d = g.getImageData(0, 0, 24, 14).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
+    this.gloomy = s / 336 < 30 ? (this.gloomy || 0) + 1 : 0; if (this.gloomy > 1) this.hint(this.track?.getCapabilities?.().torch ? 'Está escuro para as mãos. Diga “Jarvis, acende a luz”.' : 'Está escuro para a câmera ver as mãos. Acenda uma luz.', 6500);
+  }
   async startHands() {
     if (!this.settings.hands || !this.state.camera) return;
     const st = this.handState = { k: 0, ready: false, failed: false };
@@ -884,7 +896,7 @@ class HorizonSystem {
     this.interaction.update(dt); box?.aim();
     for (const fn of this.updaters) fn(dt, now);
     this.cinema.update(dt); this.#gate(dt);
-    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true);
+    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true || this.jarvis.busy);
     if (this.env.group.visible && !this.cinema.scene) this.env.update(dt);
     this.sound.update();
 

@@ -102,6 +102,8 @@ const ICONS = {
   calendar: '<rect x="4" y="5.400" width="16" height="15" rx="3"/><path d="M4 10h16M8.400 3.400v3.400M15.600 3.400v3.400"/>', clock: '<circle cx="12" cy="12" r="8.600"/><path d="M12 7v5l3.400 2"/>',
   cpu: '<rect x="6.400" y="6.400" width="11.200" height="11.200" rx="2.400"/><path d="M9.600 3v3M14.400 3v3M9.600 18v3M14.400 18v3M3 9.600h3M3 14.400h3M18 9.600h3M18 14.400h3"/>',
   user: '<circle cx="12" cy="8.400" r="3.800"/><path d="M4.600 20c.7-4 3.600-6 7.400-6s6.700 2 7.400 6"/>', link: '<path d="M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3a4 4 0 005.700 5.700l1-1"/>',
+  news: '<rect x="3.600" y="5" width="16.800" height="14.400" rx="2.600"/><path d="M7 9h4.600v4H7zM14.600 9h2.600M14.600 13h2.600M7 16.200h10.200"/>', sun: '<circle cx="12" cy="12" r="4.200"/><path d="M12 3v2.200M12 18.800V21M3 12h2.200M18.800 12H21M5.600 5.600l1.600 1.600M16.800 16.800l1.600 1.600M18.400 5.600l-1.600 1.600M7.200 16.800l-1.600 1.600"/>', coin: '<circle cx="12" cy="12" r="8.600"/><path d="M14.800 9.200c-.6-1-1.600-1.400-2.800-1.400-1.600 0-2.900.8-2.900 2.100 0 3 5.900 1.200 5.900 4.200 0 1.300-1.300 2.100-3 2.100-1.300 0-2.400-.5-3-1.500M12 6.200v11.600"/>',
+  bolt: '<path d="M13 3L5.600 13.200h5.200L10 21l7.800-10.600h-5.400z"/>', timer: '<circle cx="12" cy="13.400" r="7.600"/><path d="M12 9.400v4l2.600 1.600M9.600 3h4.800"/>', smile: '<circle cx="12" cy="12" r="8.600"/><path d="M8.400 13.600c.8 1.700 2.100 2.500 3.600 2.500s2.800-.8 3.600-2.500M9 9.600v.4M15 9.600v.4"/>', music: '<circle cx="7.400" cy="17.400" r="2.800"/><circle cx="17" cy="15.400" r="2.800"/><path d="M10.200 17.400V6.200l9.600-2v11.200"/>',
   comment: '<path d="M4 6.600A2.600 2.600 0 016.600 4h10.800A2.600 2.600 0 0120 6.600v7.200a2.600 2.600 0 01-2.600 2.600H11L6.600 20v-3.600A2.600 2.600 0 014 13.800z"/>',
 };
 const FILLED = {
@@ -387,7 +389,7 @@ export class WindowManager {
   make(opts) { const win = new SpatialWindow(this, opts); win.closed = true; return win; }
   #revive(win) {
     Object.assign(win, { closed: false, minimized: false, moved: false, resized: false, theater: false, mini: false, home: null, follow: null, size: null });
-    win.el.classList.remove('mini', 'idle', 'gone', 'playing'); win.panel.full = null; win.panel.fill = 0; win.panel.lambda = 12; win.applySize(); return win;
+    win.el.classList.remove('mini', 'idle', 'gone', 'playing'); win.pinned = false; Object.assign(win.panel, { full: null, fill: 0, lambda: 12, pose: null, face: null, size: 1 }); win.panel.object.front = 0; win.applySize(); return win;
   }
 
   /**
@@ -528,7 +530,7 @@ export class WindowManager {
     win.panel.place({ yaw: gyro.yaw + o.yaw, pitch: clamp(gyro.pitch + o.pitch, -1.4, 1.4), dist: this.R * .82, scale: .82 * Math.cos(o.yaw) * Math.cos(o.pitch) });
   }
 
-  update(dt) { for (const w of this.list) { if (w.mini && !w.closed) this.#corner(w); w.panel.update(dt); } }
+  update(dt) { for (const w of this.list) { if (w.mini && !w.closed && !w.pinned) this.#corner(w); w.panel.update(dt); } }
 }
 
 /* ------------------------------------------------------------------ interação */

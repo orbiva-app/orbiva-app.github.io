@@ -186,7 +186,7 @@ export class Questub {
     this.upBtn = iconButton('back', 'Voltar ao topo', () => this.#toTop(), 'icon-btn qt-up');
     this.browse = h('div', { class: 'qt-browse' },
       h('div', { class: 'qt-top' }, h('button', { class: 'qt-brand', 'aria-label': 'Início', html: `<i>${icon('play')}</i><span>Questub</span>`, on: { click: () => { this.go('home', { cat: 'all' }); this.#toTop(); } } }),
-        h('div', { class: 'qt-find' }, this.search.el, iconButton('mic', 'Pesquisar falando', () => sys.apps.voice?.open(q => { this.search.set(q); this.#submit(q); }))), iconButton('gear', 'Chave e cota do YouTube', () => this.setup())),
+        h('div', { class: 'qt-find' }, this.search.el, iconButton('mic', 'Pesquisar falando', () => sys.apps.load('voice').then(v => v.open(q => { this.search.set(q); this.#submit(q); })))), iconButton('gear', 'Chave e cota do YouTube', () => this.setup())),
       h('div', { class: 'qt-mid' }, rail, this.scroller), this.upBtn);
     this.main = h('div', { class: 'panel qt-main' }, this.browse, this.#player());
     this.leftEl = this.#left(); this.rightEl = this.#right();
@@ -565,7 +565,7 @@ export class Questub {
   /** from: a capa que foi tocada; ela voa e vira a tela. */
   async play(v, { from, stay = false, quiet = false } = {}) {
     const small = stay && this.corner, fly = from && !small && this.#flight(from); this.#mark(true); this.#endOff();
-    this.video = v; if (!small) { this.corner = false; this.win.el.classList.remove('corner'); this.win.el.classList.add('playing'); }
+    this.halted = false; this.video = v; if (!small) { this.corner = false; this.win.el.classList.remove('corner'); this.win.el.classList.add('playing'); }
     this.title.textContent = this.nowT.textContent = v.title; this.sub.textContent = this.#facts(v); this.nowS.textContent = this.chName.textContent = v.ch || 'YouTube'; this.face.replaceChildren(v.ch ? this.#avatar(v) : '');
     this.follow.hidden = !v.chId; this.#paintSub(); this.#paintLike();
     this.seek.setMax(v.sec || 1); this.seek.set(0); this.seek.setBuffer(0); this.tNow.textContent = '0:00'; this.tEnd.textContent = v.live ? 'AO VIVO' : fmtTime(v.sec);
@@ -626,7 +626,7 @@ export class Questub {
       if (!this.started) { this.started = true; this.frame.querySelector('.qt-err')?.remove(); this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); if (this.prefs.cc) this.#captions(); if (this.startAt) this.#resumed(); }
       const sp = this.yt.getSphericalProperties?.(); this.spherical = !!(sp && Object.keys(sp).length); if (this.spherical && this.win.theater) this.sys.cinema.setRoom('here', { save: false });      // no 360° a imagem é que cerca a pessoa: sem sala
     }
-    if (s === PAUSED && this.needTap && !this.asked) {          // o toque do dedo dentro do player destrava o som
+    if (s === PAUSED && this.needTap && !this.asked && !this.halted) {          // o toque do dedo dentro do player destrava o som
       this.needTap = false; this.soundTip.hidden = true; this.soundOk = true;
       this.yt.unMute(); this.yt.setVolume(this.prefs.volume * 100); this.yt.playVideo();
     }
@@ -641,14 +641,14 @@ export class Questub {
   }
   /** Guarda onde o vídeo está. */
   #mark(now) {
-    const v = this.video; if (!v || v.live || !this.started || !this.yt?.getCurrentTime) return; const t = performance.now(); if (!now && t - (this.markT || 0) < 5000) return; this.markT = t;
+    const v = this.video; if (!v || v.live || this.tune || !this.started || !this.yt?.getCurrentTime) return; const t = performance.now(); if (!now && t - (this.markT || 0) < 5000) return; this.markT = t;
     const at = this.yt.getCurrentTime() || 0, d = this.yt.getDuration?.() || v.sec; if (!d || at < 1) return; this.spots[v.id] = [Math.round(at), Math.round(d), Date.now()];
     const ids = Object.keys(this.spots); if (ids.length > 150) for (const k of ids.sort((a, b) => this.spots[a][2] - this.spots[b][2]).slice(0, 30)) delete this.spots[k]; store.set('qt.pos', this.spots);
   }
 
   /* ---- fim do vídeo ---- */
   #ended() {
-    const v = this.video; delete this.spots[v.id]; store.set('qt.pos', this.spots);
+    const v = this.video; if (this.tune) return; delete this.spots[v.id]; store.set('qt.pos', this.spots);
     if (this.sys.cinema.ended()) return; if (this.win.mini || this.corner) { this.next(); return; }
     this.#endOff(); this.panel(null); const nxt = this.#upNext(), again = h('button', { class: 'btn', html: icon('reload'), on: { click: () => { this.#endOff(); this.yt.seekTo(0, true); this.yt.playVideo(); } } }, 'De novo');
     if (nxt) {
@@ -673,7 +673,7 @@ export class Questub {
     setTimeout(() => {
       if (this.video !== v || !this.yt?.getPlayerState) return;
       if (this.yt.getPlayerState() === window.YT.PlayerState.PAUSED || this.yt.isMuted()) {
-        if (this.asked) return;                                            // foi a pessoa que pausou
+        if (this.asked || this.halted) return;                             // foi a pessoa que pausou, ou o Jarvis
         this.soundOk = false; this.yt.mute(); this.yt.playVideo();
         setTimeout(() => this.video === v && this.#askSound(), 350);
       } else this.soundOk = true;
@@ -854,7 +854,7 @@ export class Questub {
   #fit() {
     if (!this.win || !this.video) return;
     const W = this.area?.w || this.screen.clientWidth, H = this.area?.h || this.screen.clientHeight;      // a conta sai do destino, não do meio da animação
-    if (!W || !H) return;
+    if (!W || !H) return; this.fitAt = W + ' ' + H;
     const ar = this.ratio, w = Math.min(W, H * ar), hh = w / ar, tall = this.prefs.shape === 'auto' && this.#tall, own = tall ? 9 / 16 : 16 / 9;
     this.box = { w, h: hh }; this.frame.style.width = w + 'px'; this.frame.style.height = hh + 'px';
     const lines = { auto: 720, 1080: 1080, 720: 720, 480: 480, 360: 360 }[this.prefs.quality];
@@ -872,7 +872,7 @@ export class Questub {
 
   #update(dt = .016) {
     const now = performance.now();
-    if (now - (this.duskT || 0) > 250) { this.duskT = now; this.#dusk(); document.body.classList.toggle('qt-on', this.watching && !this.win.minimized && !this.win.mini && this.sys.handy); this.clock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); if (this.watching && !this.win.theater && !this.win.mini && !this.idle && this.crowd !== (!this.sys.view.portrait && this.sys.wm.visible.some(w => w !== this.win && !w.mini))) { this.#lay(); this.#fit(); } }
+    if (now - (this.duskT || 0) > 250) { this.duskT = now; if (!this.area && this.video && this.screen.clientWidth && this.fitAt !== this.screen.clientWidth + ' ' + this.screen.clientHeight) this.#fit(); this.#dusk(); document.body.classList.toggle('qt-on', this.watching && !this.win.minimized && !this.win.mini && this.sys.handy); this.clock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); if (this.watching && !this.win.theater && !this.win.mini && !this.idle && this.crowd !== (!this.sys.view.portrait && this.sys.wm.visible.some(w => w !== this.win && !w.mini))) { this.#lay(); this.#fit(); } }
     if (!this.watching) {
       const H = this.hero; this.#peek(now);
       if (H && !this.win.minimized) { H.t += dt * 1000; if (H.el.querySelector('.qt-slide.hover')) H.t = Math.min(H.t, HERO_MS - 1500); if (H.t > HERO_MS && this.scroller.scrollTop < H.el.offsetHeight) this.#slide((H.at + 1) % H.slides.length); }
@@ -913,6 +913,18 @@ export class Questub {
     if (this.soundOk === true && this.yt?.loadVideoById) { try { this.yt.stopVideo(); } catch { /* player ocupado */ } this.poster.classList.add('off'); this.win.el.classList.remove('playing'); }
     else { this.soundOk = undefined; try { this.yt?.destroy?.(); } catch { /* player já removido */ } this.yt = null; this.shell = null; }
     this.needTap = this.needStart = this.playing = this.started = false; this.video = null; this.win = null; this.current?.save(); this.current = null; this.hero = null; this.peeked = null; this.panelEl = null; this.panelKind = null; this.idle = false; clearTimeout(this.idleT);
+  }
+
+  /** Pausa pedida pelo sistema, enquanto o Jarvis fala ou escuta. Não é a pessoa, nem o iPhone segurando o som. */
+  halt(on) { this.halted = on; on ? this.yt?.pauseVideo?.() : this.yt?.playVideo?.(); }
+  /** Trilha do Jarvis: toca o clipe numa miniatura, fora do histórico. Devolve a janela, ou null se já houver um vídeo ou não houver internet. */
+  soundtrack(v) {
+    if (this.video || !navigator.onLine) return null; const fresh = !this.win; if (fresh) this.#window(); if (!this.win) return null;
+    delete this.spots[v.id]; this.halted = false; this.tune = { fresh }; this.play(v, { quiet: true }); this.mini(true); return this.win;
+  }
+  endSoundtrack() {
+    const T = this.tune; if (!T) return; this.halted = false; if (this.prefs.volume > 0) this.yt?.setVolume?.(this.prefs.volume * 100);
+    if (this.win) T.fresh ? this.win.close() : this.#stop(); this.tune = null;
   }
 
   /** Pedido por voz: abre, pesquisa e, com play, já toca o primeiro resultado. */

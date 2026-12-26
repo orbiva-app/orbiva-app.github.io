@@ -42,6 +42,12 @@ const RECIPES = {
   install: s => { [523, 659, 784, 1046].forEach((f, i) => s.tone({ f, d: .3, g: .09, at: i * .07, rev: .5 })); s.tone({ f: 2093, d: .4, g: .03, at: .3, rev: .8 }); },
   skin: s => { s.noise({ d: .9, g: .07, ff: 400, ft: 4200, q: .8, a: .2, rev: .5 }); [262, 330, 392, 523, 659].forEach((f, i) => s.tone({ f, d: .6, g: .07, at: i * .06, rev: .7 })); },
 
+  // ---- Jarvis ----
+  jvBoot: s => { s.tone({ f: 38, to: 118, d: 1.9, a: .5, g: .4, type: 'sawtooth', lp: 260, lpTo: 1100, bus: 'fx', rev: .4 }); s.noise({ d: 1.7, a: .9, g: .12, ff: 240, ft: 5200, q: 1.2, rev: .6, bus: 'fx' }); [220, 330, 440, 660, 880, 1320].forEach((f, i) => s.tone({ f, d: .5, g: .06, at: .85 + i * .085, rev: .7, bus: 'fx' })); s.tone({ f: 65, to: 41, d: 1.1, g: .5, at: 1.45, bus: 'fx' }); },
+  jvTick: s => { s.tone({ f: 1480, d: .05, g: .09, rev: .3, bus: 'fx' }); s.tone({ f: 2220, d: .08, g: .05, at: .045, rev: .4, bus: 'fx' }); }, jvMiss: s => s.tone({ f: 330, to: 262, d: .2, g: .1, type: 'triangle', rev: .3, bus: 'fx' }),
+  jvHear: s => { s.tone({ f: 880, d: .09, g: .11, rev: .4, bus: 'fx' }); s.tone({ f: 1320, d: .16, g: .1, at: .08, rev: .5, bus: 'fx' }); }, jvSkip: s => { s.noise({ d: .3, g: .12, ff: 3800, ft: 500, q: .9, rev: .3, bus: 'fx' }); s.tone({ f: 990, to: 440, d: .2, g: .1, rev: .3, bus: 'fx' }); },
+  jvReady: s => { [440, 660, 990].forEach((f, i) => s.tone({ f, d: .4, g: .08, at: i * .08, rev: .7, bus: 'fx' })); s.tone({ f: 110, to: 42, d: 1.2, a: .02, g: .3, at: .1, bus: 'fx' }); }, jvAlarm: s => [0, .16, .32].forEach(at => s.tone({ f: 1175, d: .11, g: .2, at, rev: .3, type: 'triangle', bus: 'fx' })),
+
   // ---- Cama no oceano ----
   thunder: (s, o) => { const g = o.g || .34, r = { pan: o.pan, rev: .8, bus: o.amb ? 'amb' : 'fx' }; s.noise({ d: 4.6, a: .5, g: g * 1.5, ff: 210, ft: 60, q: .4, type: 'lowpass', ...r }); s.noise({ at: .9, d: 3.6, a: .7, g, ff: 130, ft: 50, q: .5, type: 'lowpass', ...r }); s.tone({ f: 46, to: 30, d: 3.4, a: .5, g: g * .8, ...r }); },
   dream: s => { [196, 246.9, 293.7, 370, 440, 587.3].forEach((f, i) => { s.tone({ f, d: 7.5 - i * .5, a: 1.6, at: i * .55, g: .045, rev: 1 }); s.tone({ f: f * 2.003, d: 5, a: 1.4, at: i * .55 + .3, g: .012, rev: 1 }); }); s.noise({ d: 9, a: 3, g: .05, ff: 260, ft: 900, q: .5, rev: .6 }); },

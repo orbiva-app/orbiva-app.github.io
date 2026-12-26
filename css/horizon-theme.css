@@ -83,7 +83,7 @@ body.booting :is(#toasts, #hands) { visibility: hidden; }
 .boot-card > :not(h1) { animation: bt-up .8s backwards var(--ease); } .boot-sub { animation-delay: .75s !important } .boot-steps { animation-delay: .85s !important } .boot-card .btn { animation-delay: .98s !important } #boot-install { animation-delay: 1.08s !important } .boot-foot { animation-delay: 1.15s !important }
 @keyframes bt-up { from { opacity: 0; transform: translateY(26px) } }
 .boot-sub { margin: 0 0 18px; font-size: 16px; line-height: 1.42; color: rgba(222, 232, 255, .80); text-wrap: balance; }
-.boot-steps { list-style: none; margin: 0 0 18px; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.boot-steps { list-style: none; margin: 0 0 18px; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .boot-steps li { position: relative; display: grid; justify-items: center; align-content: start; gap: 2px; padding: 4px 2px; }
 .boot-steps .app-ic { width: 60px; height: 60px; margin-bottom: 7px; --ic-r: 19px; font-style: normal; }
 .boot-steps b { font-size: 15px; font-weight: 620; } .boot-steps em { white-space: nowrap; font-style: normal; font-size: 13px; color: rgba(205, 220, 250, .66); transition: color .3s; }
@@ -100,7 +100,7 @@ body.booting :is(#toasts, #hands) { visibility: hidden; }
 #boot.leaving { pointer-events: none; } #boot.leaving .boot-card { opacity: 0; transform: translateY(40px) scale(.94); transition: opacity .45s, transform .6s cubic-bezier(.5, 0, .9, .5); }
 @media (orientation: landscape) and (max-height: 560px) {
   #boot { flex-direction: row; align-items: center; justify-content: center; gap: 12px; } #boot-orb { height: 100%; min-height: 0; max-width: 400px; } .boot-card { width: min(56%, 420px); align-items: flex-start; text-align: left; margin: auto 0; }
-  .boot-card h1 { font-size: 46px; margin-bottom: 4px; } .boot-sub { font-size: 14px; margin-bottom: 10px; } .boot-steps { margin-bottom: 12px; } .boot-steps li { grid-template-columns: auto 1fr; justify-items: start; column-gap: 9px; } .boot-steps .app-ic { width: 42px; height: 42px; --ic-r: 13px; margin: 0; grid-row: 1 / span 2; } .boot-steps .app-ic::before { width: 19px; height: 19px; background-size: 11px; border-width: 2px; } .boot-steps b { font-size: 14px; align-self: end; } .boot-steps em { font-size: 12px; }
+  .boot-card h1 { font-size: 46px; margin-bottom: 4px; } .boot-sub { font-size: 14px; margin-bottom: 10px; } .boot-steps { margin-bottom: 12px; } .boot-steps { gap: 4px; } .boot-steps li { padding: 0; gap: 0; } .boot-steps .app-ic { width: 42px; height: 42px; --ic-r: 13px; margin-bottom: 5px; } .boot-steps .app-ic::before { width: 19px; height: 19px; background-size: 11px; border-width: 2px; } .boot-steps b { font-size: 13.5px; } .boot-steps em { font-size: 11.5px; }
   #enter-btn { min-height: 50px; font-size: 17px; } .bt-install { min-height: 38px; margin-top: 8px; font-size: 14px; } .boot-foot { margin-top: 8px; font-size: 11.5px; }
 }
 @media (orientation: portrait) and (max-height: 700px) { #boot-orb { min-height: 150px; } .boot-card h1 { font-size: 46px; margin-bottom: 5px; } .boot-sub { font-size: 14.5px; margin-bottom: 12px; } .boot-steps { margin-bottom: 12px; } .boot-steps .app-ic { width: 48px; height: 48px; --ic-r: 15px; margin-bottom: 4px; } .boot-steps b { font-size: 14px; } .boot-steps em { font-size: 12px; } #enter-btn { min-height: 54px; } .bt-install { min-height: 42px; margin-top: 8px; } .boot-foot { margin-top: 8px; font-size: 11.5px; } }
