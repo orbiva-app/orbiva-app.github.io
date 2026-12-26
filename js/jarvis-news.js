@@ -2,7 +2,7 @@
  * jarvis-news.js: o que o Jarvis sabe do mundo lá fora. Tudo de fontes abertas, sem chave:
  *
  *   clima     Open-Meteo           cidade    BigDataCloud (aproximada, pela rede) ou a que a pessoa disser
- *   notícias  g1, pelo rss2json    dinheiro  AwesomeAPI          história  Wikipédia
+ *   notícias  g1, pelo rss2json; na falta dele, Poder360    dinheiro  AwesomeAPI          história  Wikipédia
  *
  * Cada fonte tem um tempo máximo. A que não responder fica de fora, e o Jarvis segue com as outras.
  */
@@ -28,8 +28,9 @@ export class News {
     if (this.wait && !force && Date.now() - this.t < 9e5) return this.wait; this.t = Date.now();
     const ok = p => p.catch(e => { console.info('[jarvis]', e.message); return null; });
     return this.wait = (async () => {
-      const place = ok(this.place()), [weather, news, tech, money, past] = await Promise.all([ok(place.then(p => this.weather(p))), ok(this.feed('https://g1.globo.com/rss/g1/')), ok(this.feed('https://g1.globo.com/rss/g1/tecnologia/')), ok(this.money()), ok(this.past())]);
-      if (!weather && !news && !money) this.t = 0; return this.data = { place: await place, weather, news, tech, money, past, at: new Date() };
+      const place = ok(this.place()), [weather, news, tech, money, past] = await Promise.all([ok(place.then(p => this.weather(p))), ok(this.press()), ok(this.feed('https://g1.globo.com/rss/g1/tecnologia/')), ok(this.money()), ok(this.past())]);
+      if (!news || !weather) this.t = Date.now() - 86e4; if (!weather && !news && !money) this.t = 0;                  // faltou o principal: tenta de novo em 40 s
+      return this.data = { place: await place, weather, news: news?.L, src: news?.src, tech, money, past, at: new Date() };
     })();
   }
   /** A cidade que a pessoa disse, ou a que a rede indica. Sem pedir a localização exata. */
@@ -47,7 +48,12 @@ export class News {
     const c = w.current, d = w.daily, R = Math.round, day = i => ({ max: R(d.temperature_2m_max[i]), min: R(d.temperature_2m_min[i]), rain: d.precipitation_probability_max[i] ?? 0, ...sky(d.weather_code[i]) }), q = a?.current?.us_aqi;
     return { city: p.name, now: R(c.temperature_2m), feels: R(c.apparent_temperature), wet: c.relative_humidity_2m, wind: R(c.wind_speed_10m), ...sky(c.weather_code, c.is_day), today: day(0), next: day(1), rise: d.sunrise[0].slice(11, 16), set: d.sunset[0].slice(11, 16), uv: R(d.uv_index_max[0] || 0), air: q == null ? '' : q <= 50 ? 'boa' : q <= 100 ? 'moderada' : q <= 150 ? 'ruim para pessoas sensíveis' : 'ruim' };
   }
-  async feed(url) { const d = await get('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(url), 9000); if (d.status !== 'ok') throw new Error('notícias: ' + d.message); const L = d.items.map(i => clean(i.title)).filter(t => t.length > 18 && !/^(vídeos?|assista|ao vivo|g1 |podcast)/i.test(t)); return L.length ? L : null; }
+  /** As manchetes e de quem elas são. */
+  async press() {
+    try { const L = await this.feed('https://g1.globo.com/rss/g1/'); if (L) return { L, src: 'g1' }; } catch (e) { console.info('[jarvis]', e.message); }
+    const d = await get('https://www.poder360.com.br/wp-json/wp/v2/posts?per_page=10&_fields=title', 9000), L = d.map(i => clean(i.title.rendered)).filter(t => t.length > 18); return L.length ? { L, src: 'Poder360' } : null;
+  }
+  async feed(url) { const d = await get('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(url), 7500); if (d.status !== 'ok') throw new Error('notícias: ' + d.message); const L = d.items.map(i => clean(i.title)).filter(t => t.length > 18 && !/^(vídeos?|assista|ao vivo|g1 |podcast)/i.test(t)); return L.length ? L : null; }
   async money() {
     try { const d = await get('https://economia.awesomeapi.com.br/json/last/USD-BRL,EUR-BRL,BTC-BRL'), f = k => ({ v: +d[k].bid, p: +d[k].pctChange }); return { usd: f('USDBRL'), eur: f('EURBRL'), btc: f('BTCBRL') }; }
     catch { const { rates: r } = await get('https://api.frankfurter.dev/v1/latest?base=USD&symbols=BRL,EUR'); return { usd: { v: r.BRL }, eur: { v: r.BRL / r.EUR }, btc: null }; }       // reserva: a última cotação oficial, sem a variação do dia
