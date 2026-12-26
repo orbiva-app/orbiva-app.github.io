@@ -57,6 +57,10 @@ body.jv-on :is(#hud, #toasts) { opacity: 0; pointer-events: none; }
 /* ---- aviso de escuta ---- */
 .voice-chip.jv-chip .vc-mic { background: #04131d; width: 52px; height: 52px; padding: 3px; animation: none; } .voice-chip.jv-chip.live .vc-mic { --v: .6; box-shadow: 0 0 22px rgba(80, 210, 255, .6); } .voice-chip.jv-chip b { max-width: 440px; }
 
+/* Ouvindo: o ícone na barra acende e pulsa com a voz de quem fala. */
+.dock .app-ic.hears { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 0 0 2px rgba(110, 225, 255, .85), 0 0 calc(8px + var(--v, 0) * 26px) calc(var(--v, 0) * 7px) rgba(80, 210, 255, .8); }
+.voice-chip.jv-chip.live .vc-mic { box-shadow: 0 0 calc(12px + var(--v, .4) * 26px) calc(var(--v, 0) * 8px) rgba(80, 210, 255, .7); transition: box-shadow .2s; } .voice-chip.jv-chip small { letter-spacing: .01em; }
+
 @media (prefers-reduced-motion: reduce) { .jv-rings g, .jv-mini g, .jv-eq i { animation: none; } }
 /* O painel é escuro em todos os temas: o X não pode herdar a tinta escura do Vidro Claro. */
 .jv-sheet .icon-btn { color: #fff; }

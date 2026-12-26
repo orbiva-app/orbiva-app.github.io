@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { h, icon, iconButton, segmented, PX } from './window-manager.js';
 import { art } from './app-icons.js';
 import { openSheet } from './cards.js';
-import { Ear, plain, session, mic } from './ear.js';
+import { Ear, plain, session, dictate, mic } from './ear.js';
 import { Mouth } from './mouth.js';
 import { News, moon } from './jarvis-news.js';
 import { Theme } from './jarvis-theme.js';
@@ -62,7 +62,7 @@ export class Jarvis {
   constructor(sys) {
     this.sys = sys; this.prefs = { ear: 'calm', me: 'chefe', ...store.get('hz.jarvis', {}) }; this.calls = 0; this.first = true; this.lvl = 0; this.song = 0;
     this.mouth = new Mouth(); this.news = new News(); this.theme = new Theme(sys.sound);
-    this.ear = new Ear({ name: () => this.#heard(), hear: t => this.#live(t), said: (t, alts, by) => this.#said(t, alts, by), state: () => this.#paintEar() });
+    this.ear = new Ear({ name: () => this.#heard(), hear: t => this.#live(t), said: (t, alts, by) => this.#said(t, alts, by), state: () => this.#paintEar(), near: () => { if (!this.busy) this.#chip('Você me chamou?', 'Diga “Jarvis” de novo', 'live'); } });
     this.step = dt => this.#frame(dt);
   }
   save() { store.set('hz.jarvis', this.prefs); }
@@ -74,18 +74,40 @@ export class Jarvis {
   allow() { this.mouth.unlock(); return this.ear.allow(); }
   /** Já dentro do sistema: começa a esperar o nome. */
   arm() {
-    if (this.on) return; this.on = true; setInterval(() => this.#tick(), 250); setTimeout(() => { this.news.load(); this.theme.prepare(); }, 5000);
-    setTimeout(() => { if (this.busy || this.calls || this.sys.state.game) return; if (this.ear.untaught) this.sys.hint('Quer me chamar pelo nome? Escolha o Jarvis na barra e me ensine.', 6000); else if (this.#hears) this.sys.hint('Diga “Jarvis” para chamar o assistente.', 6000); }, 3800);
+    if (this.on) return; this.on = true; setInterval(() => this.#tick(), 250); setTimeout(() => { this.news.load(); this.theme.prepare(); }, 5000); this.#lesson(); setTimeout(() => this.#meet(), 3000);
+  }
+
+  /* ---- o primeiro encontro ---- */
+  /** Nada na frente que um aviso dele atrapalhe? */
+  get #free() { const { sys } = this; return !this.busy && !this.panel && !sys.cards.top && !sys.state.game && !sys.state.theater && !sys.tour.active && !sys.scan?.active && !document.hidden; }
+  /** No celular ele aprende a voz da pessoa ali mesmo: o primeiro “Jarvis” que ela disser já conta como a primeira das três vezes. */
+  #lesson() {
+    const { ear } = this; if (this.teaching || APP || !ear.untaught || this.prefs.ear === 'off') return; this.teaching = true;
+    ear.spot.learn((n, bad) => {
+      if (!this.#free) return; if (!this.meeting) { if (bad || n < 1 || (this.asks = (this.asks || 0) + 1) > 3) return; this.meeting = true; }
+      if (n === 3) return void (clearTimeout(this.meetT), this.#chip('Aprendi a sua voz', '3 de 3', 'ok'), this.#fx('jvReady')); this.#fx(bad || n < 0 ? 'error' : 'jvHear');
+      this.#prompt(bad ? 'Diga só o nome: “Jarvis”' : n < 0 ? 'Essa saiu diferente. De novo: “Jarvis”' : n === 1 ? 'Ouvi você! Diga “Jarvis” de novo' : 'Só mais uma: “Jarvis”', Math.abs(n));
+    }).then(async ok => { this.teaching = this.meeting = false; clearTimeout(this.meetT); if (!ok) return; await wait(900); if (this.#free) this.call(); });
+  }
+  #prompt(text, n) { this.#chip(text, n ? `${n} de 3` : 'Três vezes, com uma pausa entre elas', 'live'); clearTimeout(this.chipT); clearTimeout(this.meetT); this.meetT = setTimeout(() => { this.meeting = false; this.#chipOff(); this.sys.hint('Quando quiser, é só dizer “Jarvis”.', 5000); }, 16000); }
+  /** Se a pessoa ainda não falou nada, ele puxa conversa. */
+  async #meet() {
+    if (!this.teaching) { if (!mic.granted && !APP && this.#free) this.sys.hint('Sem o microfone, chame o Jarvis pelo ícone na barra.', 6000); if (this.#hears && !this.calls && this.#free) this.sys.hint('Diga “Jarvis” para chamar o assistente.', 6000); return; }
+    for (let i = 0, ok = 0; ok < 3; i++) { if (i > 300 || this.meeting || this.calls || !this.teaching) return; ok = this.#free ? ok + 1 : 0; await wait(400); }
+    this.meeting = true; await this.say('Olá, eu sou o Jarvis. Diga o meu nome três vezes, que eu aprendo a sua voz.'); const { spot } = this.ear;
+    for (let i = 0; i < 110 && this.teaching && this.#free && !spot.live; i++) await wait(100); if (!this.teaching || !this.#free) { this.meeting = false; return; }
+    if (spot.live) this.#prompt('Diga “Jarvis”', spot.wanted?.list.length || 0); else { this.meeting = false; this.#chip('O microfone não está mandando som', 'Feche o app por completo, abra de novo e permita o microfone', 'bad'); }
   }
   get #hears() { return mic.granted && this.prefs.ear !== 'off' && !APP && !this.ear.untaught; }
   #tick() {
     const { sys, prefs, ear } = this, now = performance.now(), film = (sys.apps.questub.playing === true && !this.hushed) || sys.arena?.state === 'playing'; if (this.mouth.speaking) this.spokeT = now;
     const free = !document.hidden && !this.hold && !this.mouth.speaking && now - (this.spokeT || 0) > 380 && !this.run;
-    ear.tick(free && (ear.listening || !!ear.spot.wanted || (prefs.ear !== 'off' && !APP && !(prefs.ear === 'calm' && film))), now);
+    ear.tick(free && (ear.listening || (!!ear.spot.wanted && !!(this.panel || this.meeting)) || (prefs.ear !== 'off' && !APP && !(prefs.ear === 'calm' && film))), now);
+    const ic = sys.dock.icons.jarvis, on = ear.state === 'on' && free, v = on ? Math.round(ear.spot.level * 8) / 8 : 0; if (ic) { if (ic.classList.contains('hears') !== on) ic.classList.toggle('hears', on); if (v !== this.icV) ic.style.setProperty('--v', this.icV = v); } if (this.meeting && this.chip) this.chip.style.setProperty('--v', v);
     if (this.panel && this.awaits && !ear.listening && !this.mouth.speaking && !ear.named) { this.awaits = false; this.#paintEar(); this.#hush(false); }
   }
   /** Outra parte do sistema vai usar o microfone (a busca falada). Resolve quando ele está livre. */
-  async yield(on) { this.hold = on; if (!on) return; const had = this.ear.rec || this.ear.spot.stream; this.ear.tick(false); session('play-and-record'); if (had) await wait(260); }
+  async yield(on) { this.hold = on; if (!on) return; const had = this.ear.rec || this.ear.spot.stream; this.ear.tick(false); dictate(); if (had) await wait(260); }
   /** O som de um vídeo atrapalharia o microfone: ele espera a conversa acabar. */
   #hush(on) { const q = this.sys.apps.questub; if (on) { if (q.playing === true && !this.tuneOn) { this.hushed = true; q.halt(true); } } else if (this.hushed) { this.hushed = false; q.halt(false); } }
 
@@ -189,7 +211,7 @@ export class Jarvis {
       h('header', {}, h('div', { class: 'jv-mini', html: face() }), h('div', { class: 'jv-who' }, this.line = h('p', { class: 'jv-line', text: '…' }), this.earTag = h('small', { class: 'jv-ear' })), this.talk = iconButton('mic', 'Falar com o Jarvis', () => { this.mouth.stop(); this.#await(11000, true); }), iconButton('close', 'Fechar', () => { this.mouth.stop(); this.shut(); this.#hush(false); })),
       this.teachBox = h('div', { class: 'jv-teach', hidden: true }), h('div', { class: 'jv-acts' }, ACTIONS.map(act)),
       h('div', { class: 'jv-foot' }, h('span', {}, 'Ouvir o meu nome', h('small', { text: HEAR[prefs.ear] })), segmented([['always', 'Sempre'], ['calm', 'Equilibrado'], ['off', 'Nunca']], prefs.ear, v => { prefs.ear = v; this.save(); node.querySelector('.jv-foot small').textContent = HEAR[v]; this.#paintEar(); }), h('button', { class: 'btn', text: 'Trocar a voz', on: { click: () => { const t = this.#voice(); this.say(t); } } })));
-    this.panel = openSheet(node, { cls: 'jv-sheet', spread: 1.2, size: p => (sys.box.on ? { w: 740, h: 560 } : p ? { w: 520, h: 800 } : { w: 1000, h: 520 }), onclose: () => { this.panel = null; this.awaits = false; this.ear.rest(); this.ear.spot.forget(); this.sys.updaters.delete(this.step); } });
+    this.panel = openSheet(node, { cls: 'jv-sheet', spread: 1.2, size: p => (sys.box.on ? { w: 740, h: 560 } : p ? { w: 520, h: 800 } : { w: 1000, h: 520 }), onclose: () => { this.panel = null; this.awaits = false; this.ear.rest(); this.ear.spot.forget(); this.sys.updaters.delete(this.step); setTimeout(() => this.#lesson(), 300); } });
     sys.updaters.add(this.step); this.#hush(true); this.#paintEar(); this.#greet();
   }
   async #greet() {
@@ -198,19 +220,19 @@ export class Jarvis {
   }
   /** Fica à espera de um pedido, sem precisar do nome. */
   #await(ms, asked = false) {
-    if (!this.panel) return; if (!mic.granted || !this.ear.writes) { if (asked) this.line.textContent = !mic.granted ? 'O microfone não foi liberado. Recarregue a página e permita ao entrar; enquanto isso, escolha com a mão.' : 'Aqui o celular não transcreve frases. Escolha com a mão, que eu cuido do resto.'; return; }
+    if (!this.panel) return; if (asked) this.ear.revive(); if (!mic.granted || !this.ear.writes) { if (asked) this.line.textContent = !mic.granted ? 'O microfone não foi liberado. Recarregue a página e permita ao entrar; enquanto isso, escolha com a mão.' : 'O ditado deste celular não está respondendo. Escolha com a mão, que eu cuido do resto.'; return; }
     this.awaits = true; this.spokeT = asked ? 0 : performance.now(); this.#hush(true); this.ear.listen(ms); this.#paintEar();
   }
   #paintEar() {
     if (!this.earTag) return; const s = this.ear.state, on = this.awaits; this.talk?.classList.toggle('live', !!on);
-    this.earTag.textContent = on ? 'Ouvindo. Peça o que quiser.' : !mic.granted ? 'Microfone não liberado. Use a mão.' : s === 'touch' ? 'O celular pede um toque na tela para voltar a ouvir.' : this.ear.untaught ? 'Falta ensinar o meu nome.' : this.prefs.ear === 'off' ? 'Escuta desligada. Use o microfone ao lado.' : APP ? 'Escolha o microfone ao lado e peça.' : 'Para me chamar de novo, diga “Jarvis”.';
+    this.earTag.textContent = on ? 'Ouvindo. Peça o que quiser.' : !mic.granted ? 'Microfone não liberado. Use a mão.' : s === 'touch' ? 'O celular pede um toque na tela para voltar a ouvir.' : s === 'mute' ? 'O microfone não está mandando som. Feche o app por completo e abra de novo.' : this.ear.untaught ? 'Falta ensinar o meu nome.' : this.prefs.ear === 'off' ? 'Escuta desligada. Use o microfone ao lado.' : APP ? 'Escolha o microfone ao lado e peça.' : this.ear.silent ? 'Não ouvi nenhum pedido. Escolha com a mão.' : 'Para me chamar de novo, diga “Jarvis”.';
   }
   /** Onde o ditado do navegador não serve, a pessoa ensina o nome dizendo três vezes. */
   #offer() {
     const box = this.teachBox, dots = h('span', { class: 'jv-dots' }, h('i'), h('i'), h('i')), text = h('b', { text: 'Ensinar o meu nome' }), sub = h('small', { text: 'Você diz “Jarvis” três vezes. Fica só neste aparelho.' }); box.hidden = false;
     const go = async () => {
       b.hidden = true; await this.say('Diga “Jarvis” três vezes, com uma pausa entre elas.'); text.textContent = 'Ligando o microfone…'; const mark = n => [...dots.children].forEach((d, i) => d.classList.toggle('on', i < n));
-      const heard = this.ear.spot.learn((n, bad) => { if (n < 0) { mark(0); sub.textContent = 'As três saíram bem diferentes. Vamos de novo, no seu tom normal.'; this.#fx('error'); return; } if (bad) { sub.textContent = 'Essa não valeu. Só o nome, por favor.'; return; } mark(n); sub.textContent = ['', 'Mais duas vezes', 'Só mais uma', 'Aprendi!'][n] || ''; this.#fx('snap'); });
+      const heard = this.ear.spot.learn((n, bad) => { if (n < 0) { mark(-n); sub.textContent = 'Essa saiu diferente. De novo, no seu tom normal.'; this.#fx('error'); return; } if (bad) { sub.textContent = 'Essa não valeu. Só o nome, por favor.'; return; } mark(n); sub.textContent = ['', 'Mais duas vezes', 'Só mais uma', 'Aprendi!'][n] || ''; this.#fx('snap'); });
       for (let i = 0; i < 80 && this.panel && !this.ear.spot.live; i++) await wait(100); text.textContent = this.ear.spot.live ? 'Pode falar: “Jarvis”' : 'O microfone não ligou'; if (this.ear.spot.live) this.#fx('jvHear');
       const ok = await heard;
       if (!ok || !this.panel) return; box.hidden = true; this.#paintEar(); await this.say('Pronto, agora eu conheço a sua voz. Diga só o nome, bem separado, e eu apareço.');

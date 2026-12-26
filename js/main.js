@@ -896,7 +896,7 @@ class HorizonSystem {
     this.interaction.update(dt); box?.aim();
     for (const fn of this.updaters) fn(dt, now);
     this.cinema.update(dt); this.#gate(dt);
-    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true || this.jarvis.busy);
+    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true || this.jarvis.busy || this.jarvis.meeting);
     if (this.env.group.visible && !this.cinema.scene) this.env.update(dt);
     this.sound.update();
 
